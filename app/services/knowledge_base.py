@@ -31,6 +31,7 @@ def create_knowledge_base(
         row = repo.get_knowledge_base(kb_id)
 
     if row is None:
+        logger.error("knowledge_base_readback_failed", knowledge_base_id=kb_id)
         raise RuntimeError(f"创建知识库后未能读取记录: id={kb_id}")
 
     knowledge_base = KnowledgeBase(

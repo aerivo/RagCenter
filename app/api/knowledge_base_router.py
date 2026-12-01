@@ -4,9 +4,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, field_validator
 
 if __package__ and "." in __package__:
+    from ..log.log import logger
     from ..services.knowledge_base import create_knowledge_base as create_knowledge_base_service
     from ..storage import Storage
 else:
+    from log.log import logger
     from services.knowledge_base import create_knowledge_base as create_knowledge_base_service
     from storage import Storage
 
@@ -42,6 +44,7 @@ class CreateKnowledgeBaseResponse(BaseModel):
 def get_storage(request: Request) -> Storage:
     storage = getattr(request.app.state, "storage", None)
     if storage is None:
+        logger.error("storage_not_initialized", path=request.url.path)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="数据存储尚未初始化",
@@ -61,6 +64,7 @@ def create_knowledge_base(
             description=payload.description,
         )
     except ValueError as exc:
+        logger.warning("knowledge_base_create_rejected", name=payload.name, reason=str(exc))
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),

@@ -39,6 +39,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             "embedding_provider_initialized",
             provider="doubao",
             model=embedding_provider.model_name,
+            api_mode=embedding_provider.api_mode,
         )
 
     try:

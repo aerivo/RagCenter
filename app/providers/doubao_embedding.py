@@ -2,7 +2,8 @@ import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from math import isfinite
-from typing import Literal, overload
+from time import perf_counter
+from typing import Literal, NoReturn, overload
 
 import httpx
 
@@ -10,6 +11,11 @@ if __package__:
     from .base import EmbeddingProvider, ProviderError
 else:
     from base import EmbeddingProvider, ProviderError
+
+if __package__ and "." in __package__:
+    from ..log.log import logger
+else:
+    from log.log import logger
 
 DEFAULT_DOUBAO_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
 DEFAULT_DOUBAO_TIMEOUT = 30.0
@@ -174,6 +180,13 @@ class DoubaoEmbeddingProvider(EmbeddingProvider):
                 vectors.extend(self._request_text_batch(batch))
             except _UnsupportedApiError:
                 self._resolved_mode = "multimodal"
+                logger.info(
+                    "embedding_api_mode_fallback",
+                    provider="doubao",
+                    model=self._config.model,
+                    from_mode="text",
+                    to_mode="multimodal",
+                )
                 vectors.extend(
                     self._request_multimodal([{"type": "text", "text": text}])
                     for text in items[start:]
@@ -200,6 +213,7 @@ class DoubaoEmbeddingProvider(EmbeddingProvider):
             "input": batch,
             "encoding_format": "float",
         }
+        started = perf_counter()
 
         try:
             response = self._client.post(url, headers=self._headers(), json=payload)
@@ -213,13 +227,42 @@ class DoubaoEmbeddingProvider(EmbeddingProvider):
                 and "does not support this api" in detail.lower()
             ):
                 raise _UnsupportedApiError from exc
+            duration_ms = round((perf_counter() - started) * 1000, 2)
+            logger.error(
+                "embedding_request_failed",
+                provider="doubao",
+                api_mode="text",
+                model=self._config.model,
+                status_code=exc.response.status_code,
+                duration_ms=duration_ms,
+                error=detail,
+            )
             raise ProviderError(
                 f"豆包 Embedding 接口返回错误 ({exc.response.status_code}): {detail}"
             ) from exc
         except (httpx.HTTPError, ValueError) as exc:
+            duration_ms = round((perf_counter() - started) * 1000, 2)
+            logger.error(
+                "embedding_request_failed",
+                provider="doubao",
+                api_mode="text",
+                model=self._config.model,
+                duration_ms=duration_ms,
+                error=str(exc),
+            )
             raise ProviderError(f"豆包 Embedding 接口调用失败: {exc}") from exc
 
-        return self._parse_text_response(body, expected_count=len(batch))
+        vectors = self._parse_text_response(body, expected_count=len(batch))
+        logger.info(
+            "embedding_request_completed",
+            provider="doubao",
+            api_mode="text",
+            model=self._config.model,
+            input_count=len(batch),
+            dimensions=len(vectors[0]),
+            duration_ms=round((perf_counter() - started) * 1000, 2),
+        )
+        return vectors
 
     def _request_multimodal(self, inputs: list[dict[str, object]]) -> list[float]:
         url = f"{self._config.base_url}/embeddings/multimodal"
@@ -230,6 +273,7 @@ class DoubaoEmbeddingProvider(EmbeddingProvider):
         }
         if self._config.dimensions is not None:
             payload["dimensions"] = self._config.dimensions
+        started = perf_counter()
 
         try:
             response = self._client.post(url, headers=self._headers(), json=payload)
@@ -237,37 +281,85 @@ class DoubaoEmbeddingProvider(EmbeddingProvider):
             body = response.json()
         except httpx.HTTPStatusError as exc:
             detail = exc.response.text.strip()
+            duration_ms = round((perf_counter() - started) * 1000, 2)
+            logger.error(
+                "embedding_request_failed",
+                provider="doubao",
+                api_mode="multimodal",
+                model=self._config.model,
+                status_code=exc.response.status_code,
+                duration_ms=duration_ms,
+                error=detail,
+            )
             raise ProviderError(
                 f"豆包多模态 Embedding 接口返回错误 ({exc.response.status_code}): {detail}"
             ) from exc
         except (httpx.HTTPError, ValueError) as exc:
+            duration_ms = round((perf_counter() - started) * 1000, 2)
+            logger.error(
+                "embedding_request_failed",
+                provider="doubao",
+                api_mode="multimodal",
+                model=self._config.model,
+                duration_ms=duration_ms,
+                error=str(exc),
+            )
             raise ProviderError(f"豆包多模态 Embedding 接口调用失败: {exc}") from exc
 
-        return self._parse_multimodal_response(body)
+        vector = self._parse_multimodal_response(body)
+        logger.info(
+            "embedding_request_completed",
+            provider="doubao",
+            api_mode="multimodal",
+            model=self._config.model,
+            input_parts=len(inputs),
+            dimensions=len(vector),
+            duration_ms=round((perf_counter() - started) * 1000, 2),
+        )
+        return vector
+
+    def _raise_invalid_response(
+        self,
+        message: str,
+        *,
+        cause: Exception | None = None,
+    ) -> NoReturn:
+        logger.error(
+            "embedding_response_invalid",
+            provider="doubao",
+            api_mode=self._resolved_mode,
+            model=self._config.model,
+            reason=message,
+        )
+        if cause is not None:
+            raise ProviderError(message) from cause
+        raise ProviderError(message)
 
     def _parse_text_response(self, body: object, *, expected_count: int) -> list[list[float]]:
         if not isinstance(body, dict) or not isinstance(body.get("data"), list):
-            raise ProviderError("豆包 Embedding 响应格式异常：缺少 data 列表")
+            self._raise_invalid_response("豆包 Embedding 响应格式异常：缺少 data 列表")
 
         data = body["data"]
         if len(data) != expected_count:
-            raise ProviderError(
+            self._raise_invalid_response(
                 f"豆包 Embedding 返回数量不匹配：期望 {expected_count} 条，实际 {len(data)} 条"
             )
 
         try:
             ordered = sorted(data, key=lambda item: item["index"])
         except (KeyError, TypeError) as exc:
-            raise ProviderError("豆包 Embedding 响应格式异常：缺少有效的 index 字段") from exc
+            self._raise_invalid_response(
+                "豆包 Embedding 响应格式异常：缺少有效的 index 字段", cause=exc
+            )
 
         if [item["index"] for item in ordered] != list(range(expected_count)):
-            raise ProviderError("豆包 Embedding 响应索引不连续或无效")
+            self._raise_invalid_response("豆包 Embedding 响应索引不连续或无效")
 
         return [self._validate_vector(item.get("embedding")) for item in ordered]
 
     def _parse_multimodal_response(self, body: object) -> list[float]:
         if not isinstance(body, dict) or "data" not in body:
-            raise ProviderError("豆包多模态 Embedding 响应格式异常：缺少 data 字段")
+            self._raise_invalid_response("豆包多模态 Embedding 响应格式异常：缺少 data 字段")
 
         data = body["data"]
         if isinstance(data, dict):
@@ -275,24 +367,24 @@ class DoubaoEmbeddingProvider(EmbeddingProvider):
         elif isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict):
             item = data[0]
         else:
-            raise ProviderError("豆包多模态 Embedding 响应格式异常：data 结构无效")
+            self._raise_invalid_response("豆包多模态 Embedding 响应格式异常：data 结构无效")
 
         return self._validate_vector(item.get("embedding"))
 
     def _validate_vector(self, raw_embedding: object) -> list[float]:
         if not isinstance(raw_embedding, list) or not raw_embedding:
-            raise ProviderError("豆包 Embedding 响应格式异常：缺少有效的 embedding 向量")
+            self._raise_invalid_response("豆包 Embedding 响应格式异常：缺少有效的 embedding 向量")
 
         try:
             vector = [float(value) for value in raw_embedding]
         except (TypeError, ValueError) as exc:
-            raise ProviderError("豆包 Embedding 向量包含非数值元素") from exc
+            self._raise_invalid_response("豆包 Embedding 向量包含非数值元素", cause=exc)
 
         if not all(isfinite(value) for value in vector) or not any(vector):
-            raise ProviderError("豆包 Embedding 返回了无效的零向量或非有限值")
+            self._raise_invalid_response("豆包 Embedding 返回了无效的零向量或非有限值")
 
         if self._config.dimensions is not None and len(vector) != self._config.dimensions:
-            raise ProviderError(
+            self._raise_invalid_response(
                 f"豆包 Embedding 返回了 {len(vector)} 维向量，"
                 f"但配置的向量维度为 {self._config.dimensions}，"
                 "请检查 RAGCENTER_EMBEDDING_DIM 与模型输出维度是否一致"
