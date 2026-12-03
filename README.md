@@ -22,8 +22,30 @@ export RAGCENTER_EMBEDDING_DIM=1536
 | 表 | 存储内容 | 关联 |
 | --- | --- | --- |
 | `knowledge_bases` | 知识库名称、描述、创建时间 | 每个知识库可包含多篇文档 |
-| `documents` | 原始文件名、来源路径或 URI、媒体类型、字节数、创建时间 | `knowledge_base_id` 指向所属知识库 |
+| `documents` | 原始文件名、来源路径或 URI、媒体类型、字节数、规范化 Markdown 原文 (`content`)、轻量结构块 (`blocks` JSONB)、访问控制模式 (`access_mode`)、飞书文档定位/版本信息、内容版本号 (`content_version`) 与异步索引状态 (`index_status` / `indexed_version` / `index_error` / `indexed_at`) | `knowledge_base_id` 指向所属知识库 |
 | `chunks` | 分块正文、从 0 开始的块序号、可选的 `embedding` 向量 | `document_id` 指向原始文档，同一文档内序号唯一 |
+
+## 异步切块与向量化（Celery + Redis）
+
+文档上传后，API 服务先在 PostgreSQL 事务中完成原文与结构块落库，事务提交后再通过 Redis Broker 投递轻量任务 `(document_id, content_version)` 到 Celery Worker；Worker 读取数据库原文后完成本地结构化切块、调用 `DoubaoEmbeddingProvider` 批量向量化，并在行锁核对版本号一致后原子写入 `chunks` 表。
+
+### 启动 Worker
+
+确保本地或远程 Redis 已启动，并在 `.env` 中配置 `RAGCENTER_REDIS_URL`（或 `CELERY_BROKER_URL`）及豆包 Embedding 配置，然后分别启动 API 服务和 Worker：
+
+```sh
+./start.sh
+./start_worker.sh
+```
+
+`start_worker.sh` 默认使用线程池模式（`--pool=threads --concurrency=4`）消费 `ragcenter.indexing` 队列；水平扩展时直接多启动 Worker 实例即可。
+
+### 相关接口
+
+- `POST /api/v1/knowledge-bases/create`：创建知识库
+- `POST /api/v1/documents/upload`：解析飞书 `/docx/` 或 `/wiki/` 文档入库，并自动投递异步索引任务
+- `GET /api/v1/documents/{document_id}`：查询文档元数据、分块数量（`chunk_count`）及索引状态（`pending` / `indexing` / `ready` / `failed`）
+- `POST /api/v1/documents/{document_id}/reindex`：手动触发异步重新切块与向量化（递增 `content_version` 自动淘汰旧的在途任务）
 
 ### 写入与检索
 

@@ -14,10 +14,45 @@ CREATE TABLE IF NOT EXISTS documents (
     source_uri TEXT,
     media_type TEXT,
     size_bytes BIGINT CHECK (size_bytes >= 0),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    content TEXT,
+    blocks JSONB CHECK (blocks IS NULL OR jsonb_typeof(blocks) = 'array'),
+    access_mode TEXT NOT NULL DEFAULT 'public' CHECK (access_mode IN ('public', 'feishu_acl')),
+    external_doc_token TEXT,
+    external_doc_type TEXT,
+    wiki_node_token TEXT,
+    wiki_space_id TEXT,
+    revision_id INTEGER CHECK (revision_id >= 0),
+    content_version BIGINT NOT NULL DEFAULT 1 CHECK (content_version >= 1),
+    index_status TEXT NOT NULL DEFAULT 'pending' CHECK (index_status IN ('pending', 'indexing', 'ready', 'failed')),
+    indexed_version BIGINT CHECK (indexed_version IS NULL OR indexed_version >= 1),
+    index_error TEXT,
+    indexed_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 兼容已存在的旧版 documents 表：按需幂等补齐新增列
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS content TEXT;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS blocks JSONB CHECK (blocks IS NULL OR jsonb_typeof(blocks) = 'array');
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS access_mode TEXT NOT NULL DEFAULT 'public' CHECK (access_mode IN ('public', 'feishu_acl'));
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS external_doc_token TEXT;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS external_doc_type TEXT;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS wiki_node_token TEXT;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS wiki_space_id TEXT;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS revision_id INTEGER CHECK (revision_id >= 0);
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS content_version BIGINT NOT NULL DEFAULT 1 CHECK (content_version >= 1);
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS index_status TEXT NOT NULL DEFAULT 'pending' CHECK (index_status IN ('pending', 'indexing', 'ready', 'failed'));
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS indexed_version BIGINT CHECK (indexed_version IS NULL OR indexed_version >= 1);
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS index_error TEXT;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS indexed_at TIMESTAMPTZ;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP;
+
 CREATE INDEX IF NOT EXISTS idx_documents_knowledge_base ON documents(knowledge_base_id);
+CREATE INDEX IF NOT EXISTS idx_documents_kb_access_mode ON documents(knowledge_base_id, access_mode);
+CREATE INDEX IF NOT EXISTS idx_documents_index_status ON documents(index_status);
+CREATE INDEX IF NOT EXISTS idx_documents_kb_external_token
+    ON documents(knowledge_base_id, external_doc_token)
+    WHERE external_doc_token IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS chunks (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

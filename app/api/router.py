@@ -2,12 +2,13 @@ from fastapi import APIRouter, status
 from pydantic import BaseModel
 
 if __package__:
+    from .document_router import documents_router
     from .knowledge_base_router import knowledge_bases_router
 else:
+    from document_router import documents_router
     from knowledge_base_router import knowledge_bases_router
 
 api_v1_router = APIRouter(prefix="/api/v1")
-documents_router = APIRouter(prefix="/documents", tags=["文档"])
 rag_router = APIRouter(prefix="/rag", tags=["检索"])
 
 
@@ -15,11 +16,6 @@ class PendingResponse(BaseModel):
     code: int = status.HTTP_501_NOT_IMPLEMENTED
     msg: str
     data: None = None
-
-
-@documents_router.post("/upload", status_code=status.HTTP_501_NOT_IMPLEMENTED)
-def upload_document() -> PendingResponse:
-    return PendingResponse(msg="文档上传尚未接入")
 
 
 @rag_router.post("/retrieve", status_code=status.HTTP_501_NOT_IMPLEMENTED)
