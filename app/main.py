@@ -8,14 +8,20 @@ from fastapi import FastAPI
 
 if __package__:
     from .api.router import api_v1_router
+    from .feishu import FeishuClient, FeishuPermissionChecker
     from .log.log import RequestLoggingMiddleware, configure_logging, logger
+    from .parsers import FeishuDocumentParser
     from .providers import DoubaoEmbeddingProvider
     from .storage import Storage
+    from .workers import CeleryIndexingDispatcher
 else:
     from api.router import api_v1_router
+    from feishu import FeishuClient, FeishuPermissionChecker
     from log.log import RequestLoggingMiddleware, configure_logging, logger
+    from parsers import FeishuDocumentParser
     from providers import DoubaoEmbeddingProvider
     from storage import Storage
+    from workers import CeleryIndexingDispatcher
 
 _ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 
@@ -40,6 +46,32 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             provider="doubao",
             model=embedding_provider.model_name,
             api_mode=embedding_provider.api_mode,
+        )
+
+    feishu_client = FeishuClient.from_env(optional=True)
+    app.state.feishu_client = feishu_client
+    if feishu_client is None:
+        app.state.feishu_parser = None
+        app.state.feishu_permission_checker = None
+        logger.warning("feishu_client_not_configured")
+    else:
+        app.state.feishu_parser = FeishuDocumentParser(feishu_client)
+        app.state.feishu_permission_checker = FeishuPermissionChecker(feishu_client)
+        logger.info(
+            "feishu_client_initialized",
+            app_id=feishu_client.app_id,
+            domain=feishu_client.domain,
+        )
+
+    indexing_dispatcher = CeleryIndexingDispatcher.from_env(optional=True)
+    app.state.indexing_dispatcher = indexing_dispatcher
+    if indexing_dispatcher is None:
+        logger.warning("indexing_dispatcher_not_configured", broker="redis")
+    else:
+        logger.info(
+            "indexing_dispatcher_initialized",
+            queue=indexing_dispatcher.queue,
+            always_eager=indexing_dispatcher.config.always_eager,
         )
 
     try:

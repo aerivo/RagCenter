@@ -1,4 +1,4 @@
 from .database import Storage
-from .repository import ChunkInput
+from .repository import AccessMode, ChunkInput, DocumentBlockInput, IndexStatus
 
-__all__ = ["ChunkInput", "Storage"]
+__all__ = ["AccessMode", "ChunkInput", "DocumentBlockInput", "IndexStatus", "Storage"]

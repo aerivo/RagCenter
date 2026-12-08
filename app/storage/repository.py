@@ -1,15 +1,95 @@
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, is_dataclass
 from math import isfinite
+from typing import Any, Literal
 
 from psycopg import Connection
 from psycopg.rows import DictRow
+from psycopg.types.json import Jsonb
+
+AccessMode = Literal["public", "feishu_acl"]
+IndexStatus = Literal["pending", "indexing", "ready", "failed"]
+_VALID_ACCESS_MODES = frozenset({"public", "feishu_acl"})
+_VALID_INDEX_STATUSES = frozenset({"pending", "indexing", "ready", "failed"})
+_MAX_INDEX_ERROR_LENGTH = 2000
+_UNSET = object()
 
 
 @dataclass(frozen=True)
 class ChunkInput:
     content: str
     embedding: Sequence[float] | None = None
+
+
+@dataclass(frozen=True)
+class DocumentBlockInput:
+    block_id: str
+    block_type: str
+    content: str
+    heading_path: Sequence[str] = ()
+
+
+def _validate_access_mode(access_mode: str) -> str:
+    cleaned = access_mode.strip()
+    if cleaned not in _VALID_ACCESS_MODES:
+        raise ValueError(f"access_mode must be one of {sorted(_VALID_ACCESS_MODES)}")
+    return cleaned
+
+
+def _validate_index_status(index_status: str) -> str:
+    cleaned = index_status.strip()
+    if cleaned not in _VALID_INDEX_STATUSES:
+        raise ValueError(f"index_status must be one of {sorted(_VALID_INDEX_STATUSES)}")
+    return cleaned
+
+
+def _sanitize_index_error(error: str | None) -> str | None:
+    if error is None:
+        return None
+    if not isinstance(error, str):
+        raise TypeError("index_error must be a string or None")
+    cleaned = error.replace("\x00", "").strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > _MAX_INDEX_ERROR_LENGTH:
+        return f"{cleaned[: _MAX_INDEX_ERROR_LENGTH - 3]}..."
+    return cleaned
+
+
+def _validate_content(content: str | None) -> str | None:
+    if content is None:
+        return None
+    if not isinstance(content, str):
+        raise TypeError("content must be a string or None")
+    if "\x00" in content:
+        raise ValueError("content must not contain NUL bytes")
+    return content
+
+
+def _serialize_block_item(item: Any) -> dict[str, Any]:
+    if isinstance(item, Mapping):
+        raw = dict(item)
+    elif is_dataclass(item) and not isinstance(item, type):
+        raw = {
+            "block_id": getattr(item, "block_id"),
+            "block_type": getattr(item, "block_type"),
+            "content": getattr(item, "content"),
+            "heading_path": list(getattr(item, "heading_path", ())),
+        }
+    else:
+        raise TypeError("Each block must be a mapping or block dataclass")
+
+    if "heading_path" in raw and raw["heading_path"] is not None:
+        raw["heading_path"] = list(raw["heading_path"])
+    return raw
+
+
+def _serialize_blocks(blocks: Sequence[Any] | None) -> Jsonb | None:
+    if blocks is None:
+        return None
+    if isinstance(blocks, (str, bytes, Mapping)):
+        raise TypeError("Pass a sequence of structured document blocks")
+    return Jsonb([_serialize_block_item(item) for item in blocks])
 
 
 class Repository:
@@ -53,17 +133,68 @@ class Repository:
         source_uri: str | None = None,
         media_type: str | None = None,
         size_bytes: int | None = None,
+        content: str | None = None,
+        blocks: Sequence[Any] | None = None,
+        access_mode: AccessMode = "public",
+        external_doc_token: str | None = None,
+        external_doc_type: str | None = None,
+        wiki_node_token: str | None = None,
+        wiki_space_id: str | None = None,
+        revision_id: int | None = None,
+        index_status: IndexStatus = "pending",
     ) -> int:
+        validated_content = _validate_content(content)
+        serialized_blocks = _serialize_blocks(blocks)
+        validated_access_mode = _validate_access_mode(access_mode)
+        validated_index_status = _validate_index_status(index_status)
+        resolved_size = (
+            len(validated_content.encode("utf-8"))
+            if size_bytes is None and validated_content is not None
+            else size_bytes
+        )
+
         cursor = self._connection.execute(
-            """INSERT INTO documents (knowledge_base_id, filename, source_uri, media_type, size_bytes)
-               VALUES (%s, %s, %s, %s, %s) RETURNING id""",
-            (knowledge_base_id, filename, source_uri, media_type, size_bytes),
+            """INSERT INTO documents (
+                   knowledge_base_id, filename, source_uri, media_type, size_bytes,
+                   content, blocks, access_mode, external_doc_token, external_doc_type,
+                   wiki_node_token, wiki_space_id, revision_id, index_status
+               )
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+               RETURNING id""",
+            (
+                knowledge_base_id,
+                filename,
+                source_uri,
+                media_type,
+                resolved_size,
+                validated_content,
+                serialized_blocks,
+                validated_access_mode,
+                external_doc_token,
+                external_doc_type,
+                wiki_node_token,
+                wiki_space_id,
+                revision_id,
+                validated_index_status,
+            ),
         )
         return cursor.fetchone()["id"]
 
     def get_document(self, document_id: int) -> DictRow | None:
         return self._connection.execute(
             "SELECT * FROM documents WHERE id = %s", (document_id,)
+        ).fetchone()
+
+    def get_document_by_external_token(
+        self,
+        knowledge_base_id: int,
+        external_doc_token: str,
+    ) -> DictRow | None:
+        return self._connection.execute(
+            """SELECT * FROM documents
+               WHERE knowledge_base_id = %s AND external_doc_token = %s
+               ORDER BY id DESC LIMIT 1""",
+            (knowledge_base_id, external_doc_token),
         ).fetchone()
 
     def list_documents(self, knowledge_base_id: int) -> list[DictRow]:
@@ -79,13 +210,143 @@ class Repository:
         source_uri: str | None,
         media_type: str | None,
         size_bytes: int | None,
+        content: Any = _UNSET,
+        blocks: Any = _UNSET,
+        access_mode: Any = _UNSET,
+        external_doc_token: Any = _UNSET,
+        external_doc_type: Any = _UNSET,
+        wiki_node_token: Any = _UNSET,
+        wiki_space_id: Any = _UNSET,
+        revision_id: Any = _UNSET,
+        index_status: Any = _UNSET,
+        index_error: Any = _UNSET,
+        bump_content_version: bool = False,
     ) -> bool:
+        resolved_size = size_bytes
+        if content is not _UNSET:
+            validated_content = _validate_content(content)
+            if resolved_size is None and validated_content is not None:
+                resolved_size = len(validated_content.encode("utf-8"))
+        else:
+            validated_content = _UNSET
+
+        assignments = [
+            "filename = %s",
+            "source_uri = %s",
+            "media_type = %s",
+            "size_bytes = %s",
+        ]
+        params: list[Any] = [filename, source_uri, media_type, resolved_size]
+
+        if validated_content is not _UNSET:
+            assignments.append("content = %s")
+            params.append(validated_content)
+        if blocks is not _UNSET:
+            assignments.append("blocks = %s")
+            params.append(_serialize_blocks(blocks))
+        if access_mode is not _UNSET:
+            assignments.append("access_mode = %s")
+            params.append(_validate_access_mode(access_mode))
+        if external_doc_token is not _UNSET:
+            assignments.append("external_doc_token = %s")
+            params.append(external_doc_token)
+        if external_doc_type is not _UNSET:
+            assignments.append("external_doc_type = %s")
+            params.append(external_doc_type)
+        if wiki_node_token is not _UNSET:
+            assignments.append("wiki_node_token = %s")
+            params.append(wiki_node_token)
+        if wiki_space_id is not _UNSET:
+            assignments.append("wiki_space_id = %s")
+            params.append(wiki_space_id)
+        if revision_id is not _UNSET:
+            assignments.append("revision_id = %s")
+            params.append(revision_id)
+        if bump_content_version:
+            assignments.append("content_version = content_version + 1")
+        if index_status is not _UNSET:
+            assignments.append("index_status = %s")
+            params.append(_validate_index_status(index_status))
+        if index_error is not _UNSET:
+            assignments.append("index_error = %s")
+            params.append(_sanitize_index_error(index_error))
+
+        assignments.append("updated_at = CURRENT_TIMESTAMP")
+        params.append(document_id)
+
         result = self._connection.execute(
-            """UPDATE documents SET filename = %s, source_uri = %s, media_type = %s, size_bytes = %s
-               WHERE id = %s""",
-            (filename, source_uri, media_type, size_bytes, document_id),
+            f"UPDATE documents SET {', '.join(assignments)} WHERE id = %s",
+            tuple(params),
         )
         return result.rowcount > 0
+
+    def mark_document_indexing(self, document_id: int, target_version: int) -> DictRow | None:
+        """原子将匹配版本的文档状态置为 indexing，返回文档记录；版本不匹配或不存在时返回 None。"""
+        return self._connection.execute(
+            """UPDATE documents
+               SET index_status = 'indexing',
+                   index_error = NULL,
+                   updated_at = CURRENT_TIMESTAMP
+               WHERE id = %s AND content_version = %s
+               RETURNING *""",
+            (document_id, target_version),
+        ).fetchone()
+
+    def mark_document_index_pending(
+        self,
+        document_id: int,
+        *,
+        bump_content_version: bool = False,
+    ) -> DictRow | None:
+        """将文档重置为 pending（可选递增版本号使旧的在途任务自动失效），返回更新后的文档记录。"""
+        version_clause = "content_version = content_version + 1, " if bump_content_version else ""
+        return self._connection.execute(
+            f"""UPDATE documents
+                SET {version_clause}index_status = 'pending',
+                    index_error = NULL,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = %s
+                RETURNING *""",
+            (document_id,),
+        ).fetchone()
+
+    def mark_document_index_failed(
+        self,
+        document_id: int,
+        target_version: int,
+        error: str,
+    ) -> bool:
+        """仅当文档仍处于 target_version 时标记索引失败，避免旧任务覆盖新版本状态。"""
+        result = self._connection.execute(
+            """UPDATE documents
+               SET index_status = 'failed',
+                   index_error = %s,
+                   updated_at = CURRENT_TIMESTAMP
+               WHERE id = %s AND content_version = %s""",
+            (_sanitize_index_error(error), document_id, target_version),
+        )
+        return result.rowcount > 0
+
+    def list_stale_pending_documents(
+        self,
+        *,
+        older_than_seconds: int = 300,
+        limit: int = 100,
+    ) -> list[DictRow]:
+        """查询长时间停留在 pending 状态的文档，供兜底扫表重投任务使用。"""
+        if older_than_seconds < 0:
+            raise ValueError("older_than_seconds must be non-negative")
+        if limit < 1:
+            raise ValueError("limit must be positive")
+        return self._connection.execute(
+            """SELECT id, content_version
+               FROM documents
+               WHERE index_status = 'pending'
+                 AND updated_at <= CURRENT_TIMESTAMP - (%s * INTERVAL '1 second')
+               ORDER BY updated_at ASC
+               LIMIT %s""",
+            (older_than_seconds, limit),
+        ).fetchall()
 
     def delete_document(self, document_id: int) -> bool:
         result = self._connection.execute("DELETE FROM documents WHERE id = %s", (document_id,))
@@ -99,28 +360,78 @@ class Repository:
             raise ValueError("Cosine search requires a finite, nonzero embedding")
         return values
 
-    def replace_chunks(self, document_id: int, contents: Iterable[str | ChunkInput]) -> None:
-        """Atomically replace one document's ordered chunks and optional embeddings."""
+    def _prepare_chunk_rows(
+        self,
+        document_id: int,
+        contents: Iterable[str | ChunkInput],
+    ) -> list[tuple[int, int, str, list[float] | None]]:
         if isinstance(contents, (str, bytes)):
             raise TypeError("Pass an iterable of chunks")
 
-        def rows():
-            for index, item in enumerate(contents):
-                chunk = ChunkInput(item) if isinstance(item, str) else item
-                embedding = None if chunk.embedding is None else self._vector(chunk.embedding)
-                yield document_id, index, chunk.content, embedding
+        rows: list[tuple[int, int, str, list[float] | None]] = []
+        for index, item in enumerate(contents):
+            chunk = ChunkInput(item) if isinstance(item, str) else item
+            embedding = None if chunk.embedding is None else self._vector(chunk.embedding)
+            rows.append((document_id, index, chunk.content, embedding))
+        return rows
 
+    def replace_chunks(self, document_id: int, contents: Iterable[str | ChunkInput]) -> None:
+        """Atomically replace one document's ordered chunks and optional embeddings."""
+        rows = self._prepare_chunk_rows(document_id, contents)
         with self._connection.transaction(), self._connection.cursor() as cursor:
             # Serialize concurrent replacements, including the first write to an empty document.
             cursor.execute("SELECT id FROM documents WHERE id = %s FOR UPDATE", (document_id,))
             if cursor.fetchone() is None:
                 raise KeyError(f"Unknown document ID {document_id}")
             cursor.execute("DELETE FROM chunks WHERE document_id = %s", (document_id,))
-            cursor.executemany(
-                """INSERT INTO chunks (document_id, chunk_index, content, embedding)
-                   VALUES (%s, %s, %s, %s::real[]::vector)""",
-                rows(),
+            if rows:
+                cursor.executemany(
+                    """INSERT INTO chunks (document_id, chunk_index, content, embedding)
+                       VALUES (%s, %s, %s, %s::real[]::vector)""",
+                    rows,
+                )
+
+    def complete_document_indexing(
+        self,
+        document_id: int,
+        target_version: int,
+        contents: Iterable[str | ChunkInput],
+    ) -> bool:
+        """在版本仍为 target_version 时原子替换文档分块并标记索引完成；版本已过期则返回 False。"""
+        rows = self._prepare_chunk_rows(document_id, contents)
+        with self._connection.transaction(), self._connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT id, content_version FROM documents WHERE id = %s FOR UPDATE",
+                (document_id,),
             )
+            row = cursor.fetchone()
+            if row is None or row["content_version"] != target_version:
+                return False
+            cursor.execute("DELETE FROM chunks WHERE document_id = %s", (document_id,))
+            if rows:
+                cursor.executemany(
+                    """INSERT INTO chunks (document_id, chunk_index, content, embedding)
+                       VALUES (%s, %s, %s, %s::real[]::vector)""",
+                    rows,
+                )
+            cursor.execute(
+                """UPDATE documents
+                   SET index_status = 'ready',
+                       indexed_version = %s,
+                       index_error = NULL,
+                       indexed_at = CURRENT_TIMESTAMP,
+                       updated_at = CURRENT_TIMESTAMP
+                   WHERE id = %s""",
+                (target_version, document_id),
+            )
+            return True
+
+    def count_chunks(self, document_id: int) -> int:
+        row = self._connection.execute(
+            "SELECT COUNT(*) AS count FROM chunks WHERE document_id = %s",
+            (document_id,),
+        ).fetchone()
+        return int(row["count"]) if row is not None else 0
 
     def set_chunk_embedding(self, chunk_id: int, embedding: Sequence[float]) -> bool:
         result = self._connection.execute(
@@ -144,18 +455,25 @@ class Repository:
         ).fetchall()
 
     def search_chunks(
-        self, knowledge_base_id: int, embedding: Sequence[float], limit: int = 5
+        self,
+        knowledge_base_id: int,
+        embedding: Sequence[float],
+        limit: int = 5,
+        *,
+        only_public: bool = False,
     ) -> list[DictRow]:
         """Return this knowledge base's nearest embedded chunks by ascending cosine distance."""
         if limit < 1:
             raise ValueError("limit must be positive")
         # Continue scanning HNSW candidates when the knowledge-base filter discards a match.
         self._connection.execute("SET LOCAL hnsw.iterative_scan = strict_order")
+        access_filter = " AND d.access_mode = 'public'" if only_public else ""
         return self._connection.execute(
-            """SELECT c.id, c.document_id, c.chunk_index, c.content,
-                      c.embedding <=> %s::real[]::vector AS distance
+            f"""SELECT c.id, c.document_id, c.chunk_index, c.content,
+                      c.embedding <=> %s::real[]::vector AS distance,
+                      d.access_mode, d.external_doc_token, d.external_doc_type, d.wiki_node_token
                FROM chunks AS c JOIN documents AS d ON d.id = c.document_id
-               WHERE d.knowledge_base_id = %s AND c.embedding IS NOT NULL
+               WHERE d.knowledge_base_id = %s AND c.embedding IS NOT NULL{access_filter}
                ORDER BY distance LIMIT %s""",
             (self._vector(embedding), knowledge_base_id, limit),
         ).fetchall()

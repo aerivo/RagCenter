@@ -8,6 +8,7 @@ __pycache__/
 # Local environment and generated files
 .env
 .env.*
+!.env.example
 .venv/
 /logs/
 .DS_Store
