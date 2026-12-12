@@ -4,12 +4,18 @@ if __package__ and "." in __package__:
     from ..log.log import logger
     from .celery_app import celery_app, configure_celery_app
     from .config import CeleryConfig
-    from .tasks import index_document_task
 else:
     from log.log import logger
     from workers.celery_app import celery_app, configure_celery_app
     from workers.config import CeleryConfig
-    from workers.tasks import index_document_task
+
+
+def _default_index_task() -> Any:
+    if __package__ and "." in __package__:
+        from .tasks import index_document_task
+    else:
+        from workers.tasks import index_document_task
+    return index_document_task
 
 
 class IndexingDispatchError(RuntimeError):
@@ -30,7 +36,7 @@ class CeleryIndexingDispatcher:
         self,
         config: CeleryConfig,
         *,
-        task: Any = index_document_task,
+        task: Any = None,
     ) -> None:
         self._config = config
         self._task = task
@@ -64,8 +70,9 @@ class CeleryIndexingDispatcher:
         return self._config.indexing_queue
 
     def enqueue_document_indexing(self, document_id: int, target_version: int) -> str | None:
+        task = self._task if self._task is not None else _default_index_task()
         try:
-            async_result = self._task.apply_async(
+            async_result = task.apply_async(
                 kwargs={
                     "document_id": document_id,
                     "target_version": target_version,

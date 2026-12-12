@@ -8,8 +8,12 @@ from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 
 AccessMode = Literal["public", "feishu_acl"]
+KnowledgeBaseAccessMode = Literal["public", "private"]
+KnowledgeBaseRole = Literal["viewer", "editor", "owner"]
 IndexStatus = Literal["pending", "indexing", "ready", "failed"]
 _VALID_ACCESS_MODES = frozenset({"public", "feishu_acl"})
+_VALID_KB_ACCESS_MODES = frozenset({"public", "private"})
+_VALID_KB_ROLES = frozenset({"viewer", "editor", "owner"})
 _VALID_INDEX_STATUSES = frozenset({"pending", "indexing", "ready", "failed"})
 _MAX_INDEX_ERROR_LENGTH = 2000
 _UNSET = object()
@@ -33,6 +37,31 @@ def _validate_access_mode(access_mode: str) -> str:
     cleaned = access_mode.strip()
     if cleaned not in _VALID_ACCESS_MODES:
         raise ValueError(f"access_mode must be one of {sorted(_VALID_ACCESS_MODES)}")
+    return cleaned
+
+
+def _validate_kb_access_mode(access_mode: str) -> KnowledgeBaseAccessMode:
+    cleaned = access_mode.strip()
+    if cleaned not in _VALID_KB_ACCESS_MODES:
+        raise ValueError(f"knowledge base access_mode must be one of {sorted(_VALID_KB_ACCESS_MODES)}")
+    return cleaned  # type: ignore[return-value]
+
+
+def _validate_kb_role(role: str) -> KnowledgeBaseRole:
+    cleaned = role.strip()
+    if cleaned not in _VALID_KB_ROLES:
+        raise ValueError(f"knowledge base role must be one of {sorted(_VALID_KB_ROLES)}")
+    return cleaned  # type: ignore[return-value]
+
+
+def _validate_user_id(user_id: str) -> str:
+    if not isinstance(user_id, str):
+        raise TypeError("user_id must be a string")
+    cleaned = user_id.strip()
+    if not cleaned:
+        raise ValueError("user_id must not be blank")
+    if "\x00" in cleaned:
+        raise ValueError("user_id must not contain NUL bytes")
     return cleaned
 
 
@@ -97,12 +126,26 @@ class Repository:
         self._connection = connection
         self._dimensions = dimensions
 
-    def create_knowledge_base(self, name: str, description: str = "") -> int:
+    def create_knowledge_base(
+        self,
+        name: str,
+        description: str = "",
+        *,
+        access_mode: KnowledgeBaseAccessMode = "public",
+        owner_id: str | None = None,
+    ) -> int:
+        validated_mode = _validate_kb_access_mode(access_mode)
+        validated_owner = _validate_user_id(owner_id) if owner_id is not None else None
         cursor = self._connection.execute(
-            "INSERT INTO knowledge_bases (name, description) VALUES (%s, %s) RETURNING id",
-            (name, description),
+            """INSERT INTO knowledge_bases (name, description, access_mode, owner_id)
+               VALUES (%s, %s, %s, %s)
+               RETURNING id""",
+            (name, description, validated_mode, validated_owner),
         )
-        return cursor.fetchone()["id"]
+        kb_id = cursor.fetchone()["id"]
+        if validated_owner is not None:
+            self.upsert_knowledge_base_permission(kb_id, validated_owner, "owner")
+        return kb_id
 
     def get_knowledge_base(self, knowledge_base_id: int) -> DictRow | None:
         return self._connection.execute(
@@ -112,16 +155,125 @@ class Repository:
     def list_knowledge_bases(self) -> list[DictRow]:
         return self._connection.execute("SELECT * FROM knowledge_bases ORDER BY id").fetchall()
 
-    def update_knowledge_base(self, knowledge_base_id: int, name: str, description: str) -> bool:
+    def list_accessible_knowledge_bases(self, user_id: str | None = None) -> list[DictRow]:
+        """查询当前用户可见的知识库列表（public + 已授权的 private），附带文档数与当前角色。"""
+        if user_id is None:
+            return self._connection.execute(
+                """SELECT kb.*,
+                          NULL::TEXT AS user_role,
+                          (SELECT COUNT(*) FROM documents AS d WHERE d.knowledge_base_id = kb.id) AS document_count
+                   FROM knowledge_bases AS kb
+                   WHERE kb.access_mode = 'public'
+                   ORDER BY kb.id ASC"""
+            ).fetchall()
+
+        validated_user = _validate_user_id(user_id)
+        return self._connection.execute(
+            """SELECT kb.*,
+                      COALESCE(
+                          p.role,
+                          CASE WHEN kb.owner_id = %s THEN 'owner' ELSE NULL END
+                      ) AS user_role,
+                      (SELECT COUNT(*) FROM documents AS d WHERE d.knowledge_base_id = kb.id) AS document_count
+               FROM knowledge_bases AS kb
+               LEFT JOIN knowledge_base_permissions AS p
+                      ON p.knowledge_base_id = kb.id AND p.user_id = %s
+               WHERE kb.access_mode = 'public'
+                  OR p.user_id IS NOT NULL
+                  OR kb.owner_id = %s
+               ORDER BY kb.id ASC""",
+            (validated_user, validated_user, validated_user),
+        ).fetchall()
+
+    def count_documents(self, knowledge_base_id: int) -> int:
+        row = self._connection.execute(
+            "SELECT COUNT(*) AS count FROM documents WHERE knowledge_base_id = %s",
+            (knowledge_base_id,),
+        ).fetchone()
+        return int(row["count"]) if row is not None else 0
+
+    def update_knowledge_base(
+        self,
+        knowledge_base_id: int,
+        name: str,
+        description: str,
+        *,
+        access_mode: Any = _UNSET,
+        owner_id: Any = _UNSET,
+    ) -> bool:
+        assignments = ["name = %s", "description = %s"]
+        params: list[Any] = [name, description]
+        if access_mode is not _UNSET:
+            assignments.append("access_mode = %s")
+            params.append(_validate_kb_access_mode(access_mode))
+        if owner_id is not _UNSET:
+            assignments.append("owner_id = %s")
+            params.append(_validate_user_id(owner_id) if owner_id is not None else None)
+        params.append(knowledge_base_id)
         result = self._connection.execute(
-            "UPDATE knowledge_bases SET name = %s, description = %s WHERE id = %s",
-            (name, description, knowledge_base_id),
+            f"UPDATE knowledge_bases SET {', '.join(assignments)} WHERE id = %s",
+            tuple(params),
         )
         return result.rowcount > 0
 
     def delete_knowledge_base(self, knowledge_base_id: int) -> bool:
         result = self._connection.execute(
             "DELETE FROM knowledge_bases WHERE id = %s", (knowledge_base_id,)
+        )
+        return result.rowcount > 0
+
+    def upsert_knowledge_base_permission(
+        self,
+        knowledge_base_id: int,
+        user_id: str,
+        role: KnowledgeBaseRole,
+    ) -> DictRow:
+        validated_user = _validate_user_id(user_id)
+        validated_role = _validate_kb_role(role)
+        return self._connection.execute(
+            """INSERT INTO knowledge_base_permissions (knowledge_base_id, user_id, role)
+               VALUES (%s, %s, %s)
+               ON CONFLICT (knowledge_base_id, user_id)
+               DO UPDATE SET role = EXCLUDED.role, updated_at = CURRENT_TIMESTAMP
+               RETURNING *""",
+            (knowledge_base_id, validated_user, validated_role),
+        ).fetchone()
+
+    def get_knowledge_base_permission(
+        self,
+        knowledge_base_id: int,
+        user_id: str,
+    ) -> DictRow | None:
+        validated_user = _validate_user_id(user_id)
+        return self._connection.execute(
+            """SELECT * FROM knowledge_base_permissions
+               WHERE knowledge_base_id = %s AND user_id = %s""",
+            (knowledge_base_id, validated_user),
+        ).fetchone()
+
+    def list_knowledge_base_permissions(self, knowledge_base_id: int) -> list[DictRow]:
+        return self._connection.execute(
+            """SELECT * FROM knowledge_base_permissions
+               WHERE knowledge_base_id = %s
+               ORDER BY id ASC""",
+            (knowledge_base_id,),
+        ).fetchall()
+
+    def count_knowledge_base_owners(self, knowledge_base_id: int) -> int:
+        row = self._connection.execute(
+            """SELECT COUNT(*) AS count
+               FROM knowledge_base_permissions
+               WHERE knowledge_base_id = %s AND role = 'owner'""",
+            (knowledge_base_id,),
+        ).fetchone()
+        return int(row["count"]) if row is not None else 0
+
+    def delete_knowledge_base_permission(self, knowledge_base_id: int, user_id: str) -> bool:
+        validated_user = _validate_user_id(user_id)
+        result = self._connection.execute(
+            """DELETE FROM knowledge_base_permissions
+               WHERE knowledge_base_id = %s AND user_id = %s""",
+            (knowledge_base_id, validated_user),
         )
         return result.rowcount > 0
 
@@ -197,9 +349,24 @@ class Repository:
             (knowledge_base_id, external_doc_token),
         ).fetchone()
 
-    def list_documents(self, knowledge_base_id: int) -> list[DictRow]:
+    def list_documents(
+        self,
+        knowledge_base_id: int,
+        *,
+        index_status: IndexStatus | None = None,
+        only_public: bool = False,
+    ) -> list[DictRow]:
+        conditions = ["knowledge_base_id = %s"]
+        params: list[Any] = [knowledge_base_id]
+        if index_status is not None:
+            conditions.append("index_status = %s")
+            params.append(_validate_index_status(index_status))
+        if only_public:
+            conditions.append("access_mode = 'public'")
+        where_clause = " AND ".join(conditions)
         return self._connection.execute(
-            "SELECT * FROM documents WHERE knowledge_base_id = %s ORDER BY id", (knowledge_base_id,)
+            f"SELECT * FROM documents WHERE {where_clause} ORDER BY id ASC",
+            tuple(params),
         ).fetchall()
 
     def update_document(
@@ -433,6 +600,39 @@ class Repository:
         ).fetchone()
         return int(row["count"]) if row is not None else 0
 
+    def count_chunks_by_document_ids(self, document_ids: Sequence[int]) -> dict[int, int]:
+        if not document_ids:
+            return {}
+        unique_ids = list(dict.fromkeys(int(doc_id) for doc_id in document_ids))
+        rows = self._connection.execute(
+            """SELECT document_id, COUNT(*) AS count
+               FROM chunks
+               WHERE document_id = ANY(%s)
+               GROUP BY document_id""",
+            (unique_ids,),
+        ).fetchall()
+        return {int(row["document_id"]): int(row["count"]) for row in rows}
+
+    def list_chunk_summaries(
+        self,
+        document_id: int,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[DictRow]:
+        if limit < 1:
+            raise ValueError("limit must be positive")
+        if offset < 0:
+            raise ValueError("offset must be non-negative")
+        return self._connection.execute(
+            """SELECT id, document_id, chunk_index, content, (embedding IS NOT NULL) AS has_embedding
+               FROM chunks
+               WHERE document_id = %s
+               ORDER BY chunk_index ASC
+               LIMIT %s OFFSET %s""",
+            (document_id, limit, offset),
+        ).fetchall()
+
     def set_chunk_embedding(self, chunk_id: int, embedding: Sequence[float]) -> bool:
         result = self._connection.execute(
             "UPDATE chunks SET embedding = %s::real[]::vector WHERE id = %s",
@@ -471,7 +671,8 @@ class Repository:
         return self._connection.execute(
             f"""SELECT c.id, c.document_id, c.chunk_index, c.content,
                       c.embedding <=> %s::real[]::vector AS distance,
-                      d.access_mode, d.external_doc_token, d.external_doc_type, d.wiki_node_token
+                      d.access_mode, d.external_doc_token, d.external_doc_type, d.wiki_node_token,
+                      d.filename, d.source_uri, d.wiki_space_id
                FROM chunks AS c JOIN documents AS d ON d.id = c.document_id
                WHERE d.knowledge_base_id = %s AND c.embedding IS NOT NULL{access_filter}
                ORDER BY distance LIMIT %s""",

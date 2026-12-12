@@ -1,0 +1,546 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RagCenter 系统架构图</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --fg: #0f172a;
+      --muted: #475569;
+      --border: #e2e8f0;
+      --primary: #2563eb;
+      --primary-fg: #ffffff;
+      --shadow: 0 8px 28px rgba(15, 23, 42, 0.06);
+
+      --sky-bg: #f0f9ff;
+      --sky-band: #e0f2fe;
+      --sky-border: #7dd3fc;
+      --sky-text: #0369a1;
+
+      --slate-bg: #f8fafc;
+      --slate-border: #cbd5e1;
+      --slate-text: #334155;
+
+      --amber-bg: #fffbeb;
+      --amber-band: #fef3c7;
+      --amber-border: #fcd34d;
+      --amber-text: #b45309;
+
+      --violet-bg: #f5f3ff;
+      --violet-band: #ede9fe;
+      --violet-border: #c4b5fd;
+      --violet-text: #6d28d9;
+
+      --emerald-bg: #ecfdf5;
+      --emerald-border: #6ee7b7;
+      --emerald-text: #047857;
+
+      --rose-bg: #fff1f2;
+      --rose-band: #ffe4e6;
+      --rose-border: #fda4af;
+      --rose-text: #be123c;
+
+      --fuchsia-bg: #fdf4ff;
+      --fuchsia-border: #f0abfc;
+      --fuchsia-text: #a21caf;
+
+      --teal-bg: #f0fdfa;
+      --teal-band: #ccfbf1;
+      --teal-border: #5eead4;
+      --teal-text: #0f766e;
+
+      --cyan-bg: #ecfeff;
+      --cyan-border: #67e8f9;
+      --cyan-text: #0e7490;
+
+      --indigo-bg: #eef2ff;
+      --indigo-border: #a5b4fc;
+      --indigo-text: #4338ca;
+
+      --orange-bg: #fff7ed;
+      --orange-border: #fdba74;
+      --orange-text: #c2410c;
+    }
+
+    [data-theme="dark"] {
+      --bg: #0b1120;
+      --surface: #111827;
+      --fg: #f1f5f9;
+      --muted: #94a3b8;
+      --border: #1e293b;
+      --primary: #3b82f6;
+      --primary-fg: #ffffff;
+      --shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+
+      --sky-bg: rgba(14, 165, 233, 0.12);
+      --sky-band: rgba(14, 165, 233, 0.20);
+      --sky-border: rgba(56, 189, 248, 0.40);
+      --sky-text: #7dd3fc;
+
+      --slate-bg: rgba(148, 163, 184, 0.12);
+      --slate-border: rgba(148, 163, 184, 0.35);
+      --slate-text: #cbd5e1;
+
+      --amber-bg: rgba(245, 158, 11, 0.12);
+      --amber-band: rgba(245, 158, 11, 0.20);
+      --amber-border: rgba(251, 191, 36, 0.40);
+      --amber-text: #fcd34d;
+
+      --violet-bg: rgba(139, 92, 246, 0.12);
+      --violet-band: rgba(139, 92, 246, 0.20);
+      --violet-border: rgba(167, 139, 250, 0.40);
+      --violet-text: #c4b5fd;
+
+      --emerald-bg: rgba(16, 185, 129, 0.12);
+      --emerald-border: rgba(52, 211, 153, 0.40);
+      --emerald-text: #6ee7b7;
+
+      --rose-bg: rgba(244, 63, 94, 0.12);
+      --rose-band: rgba(244, 63, 94, 0.20);
+      --rose-border: rgba(251, 113, 133, 0.40);
+      --rose-text: #fda4af;
+
+      --fuchsia-bg: rgba(217, 70, 239, 0.12);
+      --fuchsia-border: rgba(232, 121, 249, 0.40);
+      --fuchsia-text: #f0abfc;
+
+      --teal-bg: rgba(20, 184, 166, 0.12);
+      --teal-band: rgba(20, 184, 166, 0.20);
+      --teal-border: rgba(45, 212, 191, 0.40);
+      --teal-text: #5eead4;
+
+      --cyan-bg: rgba(6, 182, 212, 0.12);
+      --cyan-border: rgba(34, 211, 238, 0.40);
+      --cyan-text: #67e8f9;
+
+      --indigo-bg: rgba(99, 102, 241, 0.12);
+      --indigo-border: rgba(129, 140, 248, 0.40);
+      --indigo-text: #a5b4fc;
+
+      --orange-bg: rgba(249, 115, 22, 0.12);
+      --orange-border: rgba(251, 146, 60, 0.40);
+      --orange-text: #fdba74;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 32px 20px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .container {
+      max-width: 1080px;
+      margin: 0 auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 24px;
+      box-shadow: var(--shadow);
+    }
+
+    .header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 16px;
+      margin-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .title-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .title-dot {
+      width: 12px;
+      height: 12px;
+      border-radius: 3px;
+      background: var(--primary);
+      flex-shrink: 0;
+    }
+
+    .title {
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .tabs {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 3px;
+      gap: 3px;
+      background: var(--bg);
+    }
+
+    .mode-btn,
+    .theme-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 500;
+      padding: 5px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .mode-btn:hover,
+    .theme-btn:hover {
+      color: var(--fg);
+    }
+
+    .mode-btn.is-selected {
+      background: var(--primary);
+      color: var(--primary-fg);
+    }
+
+    .theme-btn {
+      border: 1px solid var(--border);
+      background: var(--bg);
+    }
+
+    .layers {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .layer-row {
+      display: grid;
+      grid-template-columns: 120px 1fr;
+      gap: 12px;
+      align-items: stretch;
+    }
+
+    .layer-label {
+      border-radius: 8px;
+      padding: 12px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      font-size: 13px;
+      font-weight: 700;
+      border: 1px solid transparent;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .arch-node {
+      border-radius: 8px;
+      padding: 12px 14px;
+      border: 1px solid transparent;
+      transition: opacity 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .node-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .node-title {
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .node-desc {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+
+    .badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 4px;
+      white-space: nowrap;
+    }
+
+    .arch-dim {
+      opacity: 0.22;
+      filter: grayscale(45%);
+    }
+
+    .arch-active {
+      box-shadow: 0 0 0 2px var(--primary);
+    }
+
+    /* Color themes */
+    .band-sky { background: var(--sky-band); border-color: var(--sky-border); color: var(--sky-text); }
+    .card-sky { background: var(--sky-bg); border-color: var(--sky-border); }
+    .card-sky .node-title { color: var(--sky-text); }
+
+    .card-slate { background: var(--slate-bg); border-color: var(--slate-border); }
+    .card-slate .node-title { color: var(--slate-text); }
+
+    .band-amber { background: var(--amber-band); border-color: var(--amber-border); color: var(--amber-text); }
+    .card-amber { background: var(--amber-bg); border-color: var(--amber-border); }
+    .card-amber .node-title { color: var(--amber-text); }
+
+    .band-violet { background: var(--violet-band); border-color: var(--violet-border); color: var(--violet-text); }
+    .card-violet { background: var(--violet-bg); border-color: var(--violet-border); }
+    .card-violet .node-title { color: var(--violet-text); }
+    .card-violet .badge { background: var(--violet-band); color: var(--violet-text); }
+
+    .card-emerald { background: var(--emerald-bg); border-color: var(--emerald-border); }
+    .card-emerald .node-title { color: var(--emerald-text); }
+    .card-emerald .badge { background: rgba(16, 185, 129, 0.18); color: var(--emerald-text); }
+
+    .band-rose { background: var(--rose-band); border-color: var(--rose-border); color: var(--rose-text); }
+    .card-rose { background: var(--rose-bg); border-color: var(--rose-border); }
+    .card-rose .node-title { color: var(--rose-text); }
+
+    .card-fuchsia { background: var(--fuchsia-bg); border-color: var(--fuchsia-border); }
+    .card-fuchsia .node-title { color: var(--fuchsia-text); }
+
+    .band-teal { background: var(--teal-band); border-color: var(--teal-border); color: var(--teal-text); }
+    .card-teal { background: var(--teal-bg); border-color: var(--teal-border); }
+    .card-teal .node-title { color: var(--teal-text); }
+
+    .card-cyan { background: var(--cyan-bg); border-color: var(--cyan-border); }
+    .card-cyan .node-title { color: var(--cyan-text); }
+
+    .card-indigo { background: var(--indigo-bg); border-color: var(--indigo-border); }
+    .card-indigo .node-title { color: var(--indigo-text); }
+
+    .card-orange { background: var(--orange-bg); border-color: var(--orange-border); }
+    .card-orange .node-title { color: var(--orange-text); }
+
+    .footer {
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .footer strong {
+      color: var(--fg);
+    }
+
+    @media (max-width: 768px) {
+      body { padding: 16px 12px; }
+      .container { padding: 16px; }
+      .layer-row { grid-template-columns: 1fr; }
+      .grid-2, .grid-3, .grid-4 { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div class="title-group">
+        <span class="title-dot"></span>
+        <span class="title">RagCenter 分层系统架构图</span>
+      </div>
+      <div class="controls">
+        <div class="tabs" role="tablist">
+          <button data-mode="all" class="mode-btn is-selected">全景视图</button>
+          <button data-mode="write" class="mode-btn">写入异步链路</button>
+          <button data-mode="read" class="mode-btn">检索实时链路</button>
+        </div>
+        <button id="theme-toggle" class="theme-btn" title="切换深浅色主题">深色模式</button>
+      </div>
+    </div>
+
+    <div class="layers">
+      <!-- Layer 1: Access & Gateway -->
+      <div class="layer-row">
+        <div class="layer-label band-sky">接入与网关层</div>
+        <div class="grid-3">
+          <div data-flows="all write read" class="arch-node card-sky">
+            <div class="node-title">业务调用方</div>
+            <div class="node-desc">LangChain Tool · 固定工作流</div>
+          </div>
+          <div data-flows="all write read" class="arch-node card-sky">
+            <div class="node-title">REST API 网关</div>
+            <div class="node-desc">知识库 · 文档接入 · 在线检索</div>
+          </div>
+          <div data-flows="all write read" class="arch-node card-slate">
+            <div class="node-title">可观测底座</div>
+            <div class="node-desc">Request-ID · 结构化滚动日志</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Layer 2: Unified Two-Level Authz -->
+      <div class="layer-row">
+        <div class="layer-label band-amber">双层鉴权层</div>
+        <div class="grid-3">
+          <div data-flows="all write read" class="arch-node card-amber">
+            <div class="node-title">统一身份识别</div>
+            <div class="node-desc">飞书 open_id 换取 · X-User-Id</div>
+          </div>
+          <div data-flows="all write read" class="arch-node card-amber">
+            <div class="node-title">知识库级 ACL</div>
+            <div class="node-desc">公开/私有 · viewer / editor / owner</div>
+          </div>
+          <div data-flows="all write read" class="arch-node card-amber">
+            <div class="node-title">飞书文档级 ACL</div>
+            <div class="node-desc">入库校验 · 并发过滤 · Fail-Closed</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Layer 3: Core Business Orchestration -->
+      <div class="layer-row">
+        <div class="layer-label band-violet">核心业务层</div>
+        <div class="grid-2">
+          <div data-flows="all write" class="arch-node card-violet">
+            <div class="node-head">
+              <span class="node-title">文档摄入与解析（写链路）</span>
+              <span class="badge">同步落库</span>
+            </div>
+            <div class="node-desc">飞书块树解析 · Markdown 规范化 · 版本号幂等更新</div>
+          </div>
+          <div data-flows="all read" class="arch-node card-emerald">
+            <div class="node-head">
+              <span class="node-title">在线向量检索（读链路）</span>
+              <span class="badge">同步实时</span>
+            </div>
+            <div class="node-desc">Query 向量化 · 过召回补齐 · 阈值预过滤 · 溯源返回</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Layer 4: Async Pipeline & Processing Engine -->
+      <div class="layer-row">
+        <div class="layer-label band-rose">异步索引层</div>
+        <div class="grid-3">
+          <div data-flows="all write" class="arch-node card-rose">
+            <div class="node-title">Redis 消息队列</div>
+            <div class="node-desc">事务提交后投递轻量版本任务</div>
+          </div>
+          <div data-flows="all write" class="arch-node card-rose">
+            <div class="node-title">Celery Worker 调度</div>
+            <div class="node-desc">并发消费 · 退避重试 · 滞留兜底</div>
+          </div>
+          <div data-flows="all write" class="arch-node card-fuchsia">
+            <div class="node-title">切块与向量化引擎</div>
+            <div class="node-desc">标题路径切块 · 批量向量 · 防覆盖落库</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Layer 5: Storage & External Ecosystem -->
+      <div class="layer-row">
+        <div class="layer-label band-teal">存储与外部层</div>
+        <div class="grid-4">
+          <div data-flows="all write read" class="arch-node card-teal">
+            <div class="node-title">PostgreSQL</div>
+            <div class="node-desc">知识库 · 权限 · 原文与状态</div>
+          </div>
+          <div data-flows="all write read" class="arch-node card-cyan">
+            <div class="node-title">pgvector</div>
+            <div class="node-desc">分块向量 · HNSW 余弦检索</div>
+          </div>
+          <div data-flows="all write read" class="arch-node card-indigo">
+            <div class="node-title">飞书开放平台</div>
+            <div class="node-desc">身份 · 文档内容 · 读权限校验</div>
+          </div>
+          <div data-flows="all write read" class="arch-node card-orange">
+            <div class="node-title">火山方舟 Embedding</div>
+            <div class="node-desc">豆包纯文本 / 多模态向量</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="footer">
+      <strong>链路说明：</strong>
+      <span id="flow-text">点击右上角按钮可高亮查看「写入异步链路」与「检索实时链路」分别经过的模块。</span>
+    </div>
+  </div>
+
+  <script>
+    const descriptions = {
+      all: "点击右上角按钮可高亮查看「写入异步链路」与「检索实时链路」分别经过的模块。",
+      write: "写链路：API 网关 → 身份与双层 ACL 校验 → 飞书解析落库 PostgreSQL → 投递 Redis/Celery 异步切块 + 豆包向量化 → 原子写入 pgvector。",
+      read: "读链路（无 Redis/Celery）：LangChain Tool → 身份与 KB 读鉴权 → 豆包 Query 向量化 → pgvector 召回与阈值过滤 → 飞书文档 ACL 并发过滤 → 返回 Top-K。"
+    };
+
+    const buttons = document.querySelectorAll(".mode-btn");
+    const nodes = document.querySelectorAll(".arch-node");
+    const flowText = document.getElementById("flow-text");
+    const themeToggle = document.getElementById("theme-toggle");
+
+    function setMode(mode) {
+      buttons.forEach((btn) => {
+        btn.classList.toggle("is-selected", btn.dataset.mode === mode);
+      });
+      nodes.forEach((node) => {
+        const flows = (node.dataset.flows || "").split(" ");
+        node.classList.remove("arch-dim", "arch-active");
+        if (mode !== "all") {
+          node.classList.add(flows.includes(mode) ? "arch-active" : "arch-dim");
+        }
+      });
+      flowText.textContent = descriptions[mode];
+    }
+
+    buttons.forEach((btn) => {
+      btn.addEventListener("click", () => setMode(btn.dataset.mode));
+    });
+
+    function applyTheme(dark) {
+      document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+      themeToggle.textContent = dark ? "浅色模式" : "深色模式";
+    }
+
+    const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+    applyTheme(prefersDark);
+
+    themeToggle.addEventListener("click", () => {
+      const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+      applyTheme(!isDark);
+    });
+  </script>
+</body>
+</html>
