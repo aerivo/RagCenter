@@ -9,6 +9,19 @@ from .errors import (
     FeishuPermissionError,
     raise_for_feishu_response,
 )
+from .identity import (
+    DEFAULT_IDENTITY_CACHE_TTL,
+    FeishuIdentityResolver,
+    FeishuUserIdentity,
+)
+from .oauth import (
+    DEFAULT_OAUTH_REDIRECT_URI,
+    DEFAULT_OAUTH_STATE_TTL,
+    FeishuOAuthAuthorizeResult,
+    FeishuOAuthService,
+    FeishuOAuthSession,
+    FeishuOAuthStateError,
+)
 from .permission import (
     DEFAULT_PERMISSION_CACHE_TTL,
     DEFAULT_PERMISSION_MAX_WORKERS,
@@ -21,6 +34,9 @@ __all__ = [
     "AuthMode",
     "DEFAULT_FEISHU_DOMAIN",
     "DEFAULT_FEISHU_TIMEOUT",
+    "DEFAULT_IDENTITY_CACHE_TTL",
+    "DEFAULT_OAUTH_REDIRECT_URI",
+    "DEFAULT_OAUTH_STATE_TTL",
     "DEFAULT_PERMISSION_CACHE_TTL",
     "DEFAULT_PERMISSION_MAX_WORKERS",
     "DocumentPermissionTarget",
@@ -31,7 +47,13 @@ __all__ = [
     "FeishuConfigError",
     "FeishuDocumentNotFoundError",
     "FeishuError",
+    "FeishuIdentityResolver",
+    "FeishuOAuthAuthorizeResult",
+    "FeishuOAuthService",
+    "FeishuOAuthSession",
+    "FeishuOAuthStateError",
     "FeishuPermissionChecker",
     "FeishuPermissionError",
+    "FeishuUserIdentity",
     "raise_for_feishu_response",
 ]

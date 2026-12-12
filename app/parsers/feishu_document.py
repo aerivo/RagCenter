@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from time import perf_counter
 from typing import Any, Literal, overload
 
@@ -88,11 +89,13 @@ class FeishuDocumentParser:
         url: str,
         *,
         auth: FeishuAuthContext | None = None,
+        on_document_resolved: Callable[[str, str], None] | None = None,
     ) -> ParsedDocument:
         """根据飞书文档链接解析完整结构化内容。
 
         - auth=None 或 FeishuAuthContext.app()：使用应用身份（tenant_access_token），access_mode='public'；
-        - auth=FeishuAuthContext.user(token)：使用用户身份（user_access_token），access_mode='feishu_acl'。
+        - auth=FeishuAuthContext.user(token)：使用用户身份（user_access_token），access_mode='feishu_acl'；
+        - on_document_resolved：在定位到真实 (document_id, doc_type) 后、拉取文档正文与块列表前的回调钩子（可用于读权限前置校验）。
         """
         resolved_auth = auth or FeishuAuthContext.app()
         link = parse_feishu_url(url)
@@ -110,6 +113,9 @@ class FeishuDocumentParser:
             )
         else:
             document_id = link.token
+
+        if on_document_resolved is not None:
+            on_document_resolved(document_id, "docx")
 
         doc_title, revision_id = self._fetch_document_meta(document_id, option=option)
         raw_blocks = self._fetch_all_blocks(document_id, option=option)

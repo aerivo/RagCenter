@@ -4,8 +4,27 @@ CREATE TABLE IF NOT EXISTS knowledge_bases (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     name TEXT NOT NULL CHECK (length(trim(name)) > 0),
     description TEXT NOT NULL DEFAULT '',
+    access_mode TEXT NOT NULL DEFAULT 'public' CHECK (access_mode IN ('public', 'private')),
+    owner_id TEXT CHECK (owner_id IS NULL OR length(trim(owner_id)) > 0),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+-- 兼容已存在的旧版 knowledge_bases 表：按需幂等补齐新增列
+ALTER TABLE knowledge_bases ADD COLUMN IF NOT EXISTS access_mode TEXT NOT NULL DEFAULT 'public' CHECK (access_mode IN ('public', 'private'));
+ALTER TABLE knowledge_bases ADD COLUMN IF NOT EXISTS owner_id TEXT CHECK (owner_id IS NULL OR length(trim(owner_id)) > 0);
+CREATE INDEX IF NOT EXISTS idx_knowledge_bases_access_mode ON knowledge_bases(access_mode);
+
+CREATE TABLE IF NOT EXISTS knowledge_base_permissions (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    knowledge_base_id BIGINT NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL CHECK (length(trim(user_id)) > 0),
+    role TEXT NOT NULL CHECK (role IN ('viewer', 'editor', 'owner')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (knowledge_base_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_kb_permissions_user_id ON knowledge_base_permissions(user_id);
 
 CREATE TABLE IF NOT EXISTS documents (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

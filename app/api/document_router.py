@@ -1,9 +1,15 @@
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field, field_validator
 
 if __package__ and "." in __package__:
+    from ..authz import (
+        AccessAuthorizer,
+        AccessSubject,
+        AuthorizationError,
+        IdentityResolutionError,
+    )
     from ..feishu import (
         AccessMode,
         AuthMode,
@@ -20,15 +26,29 @@ if __package__ and "." in __package__:
         UnsupportedFeishuDocumentError,
     )
     from ..services.document import (
+        DEFAULT_CHUNK_LIST_LIMIT,
+        DEFAULT_DOCUMENT_LIST_LIMIT,
+        MAX_CHUNK_LIST_LIMIT,
+        MAX_DOCUMENT_LIST_LIMIT,
         DocumentNotFoundError,
+        DocumentRecord,
         KnowledgeBaseNotFoundError,
+        delete_document as delete_document_service,
         get_document_detail,
         ingest_feishu_document,
+        list_document_chunks as list_document_chunks_service,
+        list_documents as list_documents_service,
         trigger_document_reindex,
     )
     from ..storage import IndexStatus, Storage
     from ..workers import IndexingDispatcher, IndexingDispatchError
 else:
+    from authz import (
+        AccessAuthorizer,
+        AccessSubject,
+        AuthorizationError,
+        IdentityResolutionError,
+    )
     from feishu import (
         AccessMode,
         AuthMode,
@@ -45,10 +65,18 @@ else:
         UnsupportedFeishuDocumentError,
     )
     from services.document import (
+        DEFAULT_CHUNK_LIST_LIMIT,
+        DEFAULT_DOCUMENT_LIST_LIMIT,
+        MAX_CHUNK_LIST_LIMIT,
+        MAX_DOCUMENT_LIST_LIMIT,
         DocumentNotFoundError,
+        DocumentRecord,
         KnowledgeBaseNotFoundError,
+        delete_document as delete_document_service,
         get_document_detail,
         ingest_feishu_document,
+        list_document_chunks as list_document_chunks_service,
+        list_documents as list_documents_service,
         trigger_document_reindex,
     )
     from storage import IndexStatus, Storage
@@ -153,6 +181,81 @@ class ReindexDocumentResponse(BaseModel):
     data: ReindexDocumentData
 
 
+class ListDocumentsData(BaseModel):
+    knowledge_base_id: int
+    total: int
+    limit: int
+    offset: int
+    items: list[DocumentDetailData]
+
+
+class ListDocumentsResponse(BaseModel):
+    code: int = status.HTTP_200_OK
+    msg: str = "查询成功"
+    data: ListDocumentsData
+
+
+class DeleteDocumentData(BaseModel):
+    id: int
+    knowledge_base_id: int
+    deleted: bool = True
+
+
+class DeleteDocumentResponse(BaseModel):
+    code: int = status.HTTP_200_OK
+    msg: str = "文档删除成功"
+    data: DeleteDocumentData
+
+
+class ChunkSummaryData(BaseModel):
+    id: int
+    document_id: int
+    chunk_index: int
+    content: str
+    has_embedding: bool
+
+
+class ListDocumentChunksData(BaseModel):
+    document_id: int
+    knowledge_base_id: int
+    total: int
+    limit: int
+    offset: int
+    items: list[ChunkSummaryData]
+
+
+class ListDocumentChunksResponse(BaseModel):
+    code: int = status.HTTP_200_OK
+    msg: str = "查询成功"
+    data: ListDocumentChunksData
+
+
+def _to_document_detail_data(record: DocumentRecord) -> DocumentDetailData:
+    return DocumentDetailData(
+        id=record.id,
+        knowledge_base_id=record.knowledge_base_id,
+        filename=record.filename,
+        source_uri=record.source_uri,
+        media_type=record.media_type,
+        size_bytes=record.size_bytes,
+        access_mode=record.access_mode,
+        external_doc_token=record.external_doc_token,
+        external_doc_type=record.external_doc_type,
+        wiki_node_token=record.wiki_node_token,
+        wiki_space_id=record.wiki_space_id,
+        revision_id=record.revision_id,
+        content_version=record.content_version,
+        index_status=record.index_status,
+        indexed_version=record.indexed_version,
+        index_error=record.index_error,
+        indexed_at=record.indexed_at,
+        block_count=len(record.blocks),
+        chunk_count=record.chunk_count,
+        created_at=record.created_at,
+        updated_at=record.updated_at,
+    )
+
+
 def get_storage(request: Request) -> Storage:
     storage = getattr(request.app.state, "storage", None)
     if storage is None:
@@ -177,6 +280,10 @@ def get_feishu_parser(request: Request) -> FeishuDocumentParser:
 
 def get_optional_indexing_dispatcher(request: Request) -> IndexingDispatcher | None:
     return getattr(request.app.state, "indexing_dispatcher", None)
+
+
+def get_optional_authorizer(request: Request) -> AccessAuthorizer | None:
+    return getattr(request.app.state, "authorizer", None)
 
 
 def get_indexing_dispatcher(request: Request) -> IndexingDispatcher:
@@ -213,16 +320,23 @@ def _build_auth_context(
 def upload_document(
     payload: UploadDocumentRequest,
     response: Response,
+    x_user_id: str | None = Header(default=None),
     x_feishu_user_access_token: str | None = Header(default=None),
     storage: Storage = Depends(get_storage),
     parser: FeishuDocumentParser = Depends(get_feishu_parser),
     dispatcher: IndexingDispatcher | None = Depends(get_optional_indexing_dispatcher),
+    authorizer: AccessAuthorizer | None = Depends(get_optional_authorizer),
 ) -> UploadDocumentResponse:
     try:
         auth = _build_auth_context(
             payload.auth_mode,
             payload.user_access_token,
             x_feishu_user_access_token,
+        )
+        subject = AccessSubject.from_request(
+            header_user_id=x_user_id,
+            header_feishu_token=x_feishu_user_access_token,
+            body_feishu_token=payload.user_access_token,
         )
         record = ingest_feishu_document(
             storage,
@@ -231,6 +345,8 @@ def upload_document(
             url=payload.url,
             auth=auth,
             dispatcher=dispatcher,
+            subject=subject,
+            authorizer=authorizer,
         )
     except (InvalidFeishuUrlError, ValueError) as exc:
         logger.warning(
@@ -240,7 +356,15 @@ def upload_document(
             reason=str(exc),
         )
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    except FeishuPermissionError as exc:
+    except IdentityResolutionError as exc:
+        logger.warning(
+            "document_upload_unauthorized",
+            knowledge_base_id=payload.knowledge_base_id,
+            url=payload.url,
+            reason=str(exc),
+        )
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+    except (FeishuPermissionError, AuthorizationError) as exc:
         logger.warning(
             "document_upload_forbidden",
             knowledge_base_id=payload.knowledge_base_id,
@@ -321,44 +445,192 @@ def upload_document(
 
 
 @documents_router.get(
+    "",
+    status_code=status.HTTP_200_OK,
+    summary="分页查询知识库下当前用户可见的文档列表与索引状态",
+)
+def list_documents(
+    knowledge_base_id: int = Query(..., gt=0, description="目标知识库 ID"),
+    index_status: IndexStatus | None = Query(
+        default=None,
+        description="按索引状态筛选：pending / indexing / ready / failed",
+    ),
+    limit: int = Query(
+        default=DEFAULT_DOCUMENT_LIST_LIMIT,
+        ge=1,
+        le=MAX_DOCUMENT_LIST_LIMIT,
+        description=f"每页条数（1-{MAX_DOCUMENT_LIST_LIMIT}）",
+    ),
+    offset: int = Query(default=0, ge=0, description="偏移量"),
+    x_user_id: str | None = Header(default=None),
+    x_feishu_user_access_token: str | None = Header(default=None),
+    storage: Storage = Depends(get_storage),
+    authorizer: AccessAuthorizer | None = Depends(get_optional_authorizer),
+) -> ListDocumentsResponse:
+    subject = AccessSubject.from_request(
+        header_user_id=x_user_id,
+        header_feishu_token=x_feishu_user_access_token,
+    )
+    try:
+        result = list_documents_service(
+            storage,
+            knowledge_base_id,
+            index_status=index_status,
+            limit=limit,
+            offset=offset,
+            subject=subject,
+            authorizer=authorizer,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except IdentityResolutionError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+    except AuthorizationError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except KnowledgeBaseNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    return ListDocumentsResponse(
+        data=ListDocumentsData(
+            knowledge_base_id=result.knowledge_base_id,
+            total=result.total,
+            limit=result.limit,
+            offset=result.offset,
+            items=[_to_document_detail_data(item) for item in result.items],
+        )
+    )
+
+
+@documents_router.get(
     "/{document_id}",
     status_code=status.HTTP_200_OK,
     summary="查询文档元数据与异步切块/向量化索引状态",
 )
 def get_document(
     document_id: int,
+    x_user_id: str | None = Header(default=None),
+    x_feishu_user_access_token: str | None = Header(default=None),
     storage: Storage = Depends(get_storage),
+    authorizer: AccessAuthorizer | None = Depends(get_optional_authorizer),
 ) -> DocumentDetailResponse:
+    subject = AccessSubject.from_request(
+        header_user_id=x_user_id,
+        header_feishu_token=x_feishu_user_access_token,
+    )
     try:
-        record = get_document_detail(storage, document_id)
+        record = get_document_detail(
+            storage,
+            document_id,
+            subject=subject,
+            authorizer=authorizer,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    except DocumentNotFoundError as exc:
+    except IdentityResolutionError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+    except AuthorizationError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except (DocumentNotFoundError, KnowledgeBaseNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
-    return DocumentDetailResponse(
-        data=DocumentDetailData(
-            id=record.id,
-            knowledge_base_id=record.knowledge_base_id,
-            filename=record.filename,
-            source_uri=record.source_uri,
-            media_type=record.media_type,
-            size_bytes=record.size_bytes,
-            access_mode=record.access_mode,
-            external_doc_token=record.external_doc_token,
-            external_doc_type=record.external_doc_type,
-            wiki_node_token=record.wiki_node_token,
-            wiki_space_id=record.wiki_space_id,
-            revision_id=record.revision_id,
-            content_version=record.content_version,
-            index_status=record.index_status,
-            indexed_version=record.indexed_version,
-            index_error=record.index_error,
-            indexed_at=record.indexed_at,
-            block_count=len(record.blocks),
-            chunk_count=record.chunk_count,
-            created_at=record.created_at,
-            updated_at=record.updated_at,
+    return DocumentDetailResponse(data=_to_document_detail_data(record))
+
+
+@documents_router.delete(
+    "/{document_id}",
+    status_code=status.HTTP_200_OK,
+    summary="删除文档并级联清理下属分块",
+)
+def delete_document(
+    document_id: int,
+    x_user_id: str | None = Header(default=None),
+    x_feishu_user_access_token: str | None = Header(default=None),
+    storage: Storage = Depends(get_storage),
+    authorizer: AccessAuthorizer | None = Depends(get_optional_authorizer),
+) -> DeleteDocumentResponse:
+    subject = AccessSubject.from_request(
+        header_user_id=x_user_id,
+        header_feishu_token=x_feishu_user_access_token,
+    )
+    try:
+        knowledge_base_id = delete_document_service(
+            storage,
+            document_id,
+            subject=subject,
+            authorizer=authorizer,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except IdentityResolutionError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+    except AuthorizationError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except (DocumentNotFoundError, KnowledgeBaseNotFoundError) as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    return DeleteDocumentResponse(
+        data=DeleteDocumentData(id=document_id, knowledge_base_id=knowledge_base_id)
+    )
+
+
+@documents_router.get(
+    "/{document_id}/chunks",
+    status_code=status.HTTP_200_OK,
+    summary="分页查询单篇文档的分块正文与向量化状态",
+)
+def list_document_chunks(
+    document_id: int,
+    limit: int = Query(
+        default=DEFAULT_CHUNK_LIST_LIMIT,
+        ge=1,
+        le=MAX_CHUNK_LIST_LIMIT,
+        description=f"每页条数（1-{MAX_CHUNK_LIST_LIMIT}）",
+    ),
+    offset: int = Query(default=0, ge=0, description="偏移量"),
+    x_user_id: str | None = Header(default=None),
+    x_feishu_user_access_token: str | None = Header(default=None),
+    storage: Storage = Depends(get_storage),
+    authorizer: AccessAuthorizer | None = Depends(get_optional_authorizer),
+) -> ListDocumentChunksResponse:
+    subject = AccessSubject.from_request(
+        header_user_id=x_user_id,
+        header_feishu_token=x_feishu_user_access_token,
+    )
+    try:
+        result = list_document_chunks_service(
+            storage,
+            document_id,
+            limit=limit,
+            offset=offset,
+            subject=subject,
+            authorizer=authorizer,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except IdentityResolutionError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+    except AuthorizationError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except (DocumentNotFoundError, KnowledgeBaseNotFoundError) as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    return ListDocumentChunksResponse(
+        data=ListDocumentChunksData(
+            document_id=result.document_id,
+            knowledge_base_id=result.knowledge_base_id,
+            total=result.total,
+            limit=result.limit,
+            offset=result.offset,
+            items=[
+                ChunkSummaryData(
+                    id=item.id,
+                    document_id=item.document_id,
+                    chunk_index=item.chunk_index,
+                    content=item.content,
+                    has_embedding=item.has_embedding,
+                )
+                for item in result.items
+            ],
         )
     )
 
@@ -370,14 +642,31 @@ def get_document(
 )
 def reindex_document(
     document_id: int,
+    x_user_id: str | None = Header(default=None),
+    x_feishu_user_access_token: str | None = Header(default=None),
     storage: Storage = Depends(get_storage),
     dispatcher: IndexingDispatcher = Depends(get_indexing_dispatcher),
+    authorizer: AccessAuthorizer | None = Depends(get_optional_authorizer),
 ) -> ReindexDocumentResponse:
+    subject = AccessSubject.from_request(
+        header_user_id=x_user_id,
+        header_feishu_token=x_feishu_user_access_token,
+    )
     try:
-        record = trigger_document_reindex(storage, dispatcher, document_id)
+        record = trigger_document_reindex(
+            storage,
+            dispatcher,
+            document_id,
+            subject=subject,
+            authorizer=authorizer,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    except DocumentNotFoundError as exc:
+    except IdentityResolutionError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+    except AuthorizationError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except (DocumentNotFoundError, KnowledgeBaseNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except IndexingDispatchError as exc:
         raise HTTPException(

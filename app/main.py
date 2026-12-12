@@ -8,7 +8,13 @@ from fastapi import FastAPI
 
 if __package__:
     from .api.router import api_v1_router
-    from .feishu import FeishuClient, FeishuPermissionChecker
+    from .authz import RagAccessAuthorizer
+    from .feishu import (
+        FeishuClient,
+        FeishuIdentityResolver,
+        FeishuOAuthService,
+        FeishuPermissionChecker,
+    )
     from .log.log import RequestLoggingMiddleware, configure_logging, logger
     from .parsers import FeishuDocumentParser
     from .providers import DoubaoEmbeddingProvider
@@ -16,7 +22,13 @@ if __package__:
     from .workers import CeleryIndexingDispatcher
 else:
     from api.router import api_v1_router
-    from feishu import FeishuClient, FeishuPermissionChecker
+    from authz import RagAccessAuthorizer
+    from feishu import (
+        FeishuClient,
+        FeishuIdentityResolver,
+        FeishuOAuthService,
+        FeishuPermissionChecker,
+    )
     from log.log import RequestLoggingMiddleware, configure_logging, logger
     from parsers import FeishuDocumentParser
     from providers import DoubaoEmbeddingProvider
@@ -53,15 +65,32 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if feishu_client is None:
         app.state.feishu_parser = None
         app.state.feishu_permission_checker = None
+        app.state.feishu_identity_resolver = None
+        app.state.feishu_oauth_service = None
         logger.warning("feishu_client_not_configured")
     else:
         app.state.feishu_parser = FeishuDocumentParser(feishu_client)
         app.state.feishu_permission_checker = FeishuPermissionChecker(feishu_client)
+        app.state.feishu_identity_resolver = FeishuIdentityResolver(feishu_client)
+        app.state.feishu_oauth_service = FeishuOAuthService(
+            feishu_client,
+            app.state.feishu_identity_resolver,
+        )
         logger.info(
             "feishu_client_initialized",
             app_id=feishu_client.app_id,
             domain=feishu_client.domain,
         )
+
+    app.state.authorizer = RagAccessAuthorizer(
+        feishu_permission_checker=app.state.feishu_permission_checker,
+        feishu_identity_resolver=app.state.feishu_identity_resolver,
+    )
+    logger.info(
+        "authorizer_initialized",
+        feishu_acl_enabled=app.state.authorizer.has_feishu_permission_checker,
+        feishu_identity_enabled=app.state.authorizer.has_feishu_identity_resolver,
+    )
 
     indexing_dispatcher = CeleryIndexingDispatcher.from_env(optional=True)
     app.state.indexing_dispatcher = indexing_dispatcher
