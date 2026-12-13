@@ -7,6 +7,7 @@ import psycopg
 from psycopg import sql
 from psycopg.rows import dict_row
 
+from .bm25 import chunk_features
 from .repository import Repository
 
 
@@ -45,9 +46,34 @@ class Storage:
                     """CREATE INDEX IF NOT EXISTS idx_chunks_embedding_cosine
                        ON chunks USING hnsw (embedding vector_cosine_ops)"""
                 )
+            self._initialize_bm25(connection)
+
+    @staticmethod
+    def _initialize_bm25(connection: psycopg.Connection) -> None:
+        # Reuse the startup advisory lock and transaction. Never re-embed old
+        # text or load the whole corpus into the API/worker process.
+        needs_backfill, = connection.execute(
+            """SELECT EXISTS (SELECT 1 FROM pg_attribute
+               WHERE attrelid = 'chunks'::regclass AND attname IN ('bm25_tf', 'bm25_length')
+                 AND NOT attnotnull AND NOT attisdropped)"""
+        ).fetchone()
+        if needs_backfill:
+            with connection.cursor(name="bm25_backfill") as reader, connection.cursor() as writer:
+                reader.execute("SELECT id, content FROM chunks WHERE bm25_tf IS NULL OR bm25_length IS NULL")
+                while batch := reader.fetchmany(256):
+                    writer.executemany(
+                        "UPDATE chunks SET bm25_tf = %s, bm25_length = %s WHERE id = %s",
+                        ((*chunk_features(content), chunk_id) for chunk_id, content in batch),
+                    )
+            connection.execute(
+                "ALTER TABLE chunks ALTER COLUMN bm25_tf SET NOT NULL, ALTER COLUMN bm25_length SET NOT NULL"
+            )
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_chunks_bm25_tf ON chunks USING gin (bm25_tf)")
 
     @contextmanager
-    def transaction(self) -> Iterator[Repository]:
+    def transaction(self, *, repeatable_read: bool = False) -> Iterator[Repository]:
         with psycopg.connect(self._dsn, row_factory=dict_row) as connection:
+            if repeatable_read:
+                connection.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
             with connection.transaction():
                 yield Repository(connection, self.dimensions)

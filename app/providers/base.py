@@ -8,6 +8,17 @@ class ProviderError(RuntimeError):
     """模型服务配置或调用失败时抛出的统一异常。"""
 
 
+class RerankProvider(ABC):
+    """对已通过文档鉴权的候选分块进行相关性打分。"""
+
+    @abstractmethod
+    def rerank(self, query: str, documents: Sequence[str]) -> list[float]:
+        """按输入顺序返回每个分块的得分，分数越大越相关。"""
+
+    def close(self) -> None:
+        """释放底层连接等资源，子类按需重写。"""
+
+
 class EmbeddingProvider(ABC):
     """文本向量化（Embedding）模型的统一抽象接口。"""
 

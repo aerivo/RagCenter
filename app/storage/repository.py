@@ -3,10 +3,13 @@ from dataclasses import dataclass, is_dataclass
 from math import isfinite
 from typing import Any, Literal
 
-from psycopg import Connection
+from psycopg import Connection, Cursor
 from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 
+from .bm25 import chunk_features, query_terms
+
+_ChunkRow = tuple[int, int, str, list[float] | None, Jsonb, int]
 AccessMode = Literal["public", "feishu_acl"]
 KnowledgeBaseAccessMode = Literal["public", "private"]
 KnowledgeBaseRole = Literal["viewer", "editor", "owner"]
@@ -531,16 +534,26 @@ class Repository:
         self,
         document_id: int,
         contents: Iterable[str | ChunkInput],
-    ) -> list[tuple[int, int, str, list[float] | None]]:
+    ) -> list[_ChunkRow]:
         if isinstance(contents, (str, bytes)):
             raise TypeError("Pass an iterable of chunks")
 
-        rows: list[tuple[int, int, str, list[float] | None]] = []
+        rows: list[_ChunkRow] = []
         for index, item in enumerate(contents):
             chunk = ChunkInput(item) if isinstance(item, str) else item
             embedding = None if chunk.embedding is None else self._vector(chunk.embedding)
-            rows.append((document_id, index, chunk.content, embedding))
+            rows.append((document_id, index, chunk.content, embedding, *chunk_features(chunk.content)))
         return rows
+
+    @staticmethod
+    def _replace_chunk_rows(cursor: Cursor[DictRow], document_id: int, rows: list[_ChunkRow]) -> None:
+        cursor.execute("DELETE FROM chunks WHERE document_id = %s", (document_id,))
+        if rows:
+            cursor.executemany(
+                """INSERT INTO chunks (document_id, chunk_index, content, embedding, bm25_tf, bm25_length)
+                   VALUES (%s, %s, %s, %s::real[]::vector, %s, %s)""",
+                rows,
+            )
 
     def replace_chunks(self, document_id: int, contents: Iterable[str | ChunkInput]) -> None:
         """Atomically replace one document's ordered chunks and optional embeddings."""
@@ -550,13 +563,7 @@ class Repository:
             cursor.execute("SELECT id FROM documents WHERE id = %s FOR UPDATE", (document_id,))
             if cursor.fetchone() is None:
                 raise KeyError(f"Unknown document ID {document_id}")
-            cursor.execute("DELETE FROM chunks WHERE document_id = %s", (document_id,))
-            if rows:
-                cursor.executemany(
-                    """INSERT INTO chunks (document_id, chunk_index, content, embedding)
-                       VALUES (%s, %s, %s, %s::real[]::vector)""",
-                    rows,
-                )
+            self._replace_chunk_rows(cursor, document_id, rows)
 
     def complete_document_indexing(
         self,
@@ -574,13 +581,7 @@ class Repository:
             row = cursor.fetchone()
             if row is None or row["content_version"] != target_version:
                 return False
-            cursor.execute("DELETE FROM chunks WHERE document_id = %s", (document_id,))
-            if rows:
-                cursor.executemany(
-                    """INSERT INTO chunks (document_id, chunk_index, content, embedding)
-                       VALUES (%s, %s, %s, %s::real[]::vector)""",
-                    rows,
-                )
+            self._replace_chunk_rows(cursor, document_id, rows)
             cursor.execute(
                 """UPDATE documents
                    SET index_status = 'ready',
@@ -677,4 +678,50 @@ class Repository:
                WHERE d.knowledge_base_id = %s AND c.embedding IS NOT NULL{access_filter}
                ORDER BY distance LIMIT %s""",
             (self._vector(embedding), knowledge_base_id, limit),
+        ).fetchall()
+
+    def search_chunks_bm25(
+        self,
+        knowledge_base_id: int,
+        query: str,
+        limit: int = 5,
+        *,
+        only_public: bool = False,
+    ) -> list[DictRow]:
+        """Rank lexical matches by BM25 using each chunk as one document."""
+        if limit < 1:
+            raise ValueError("limit must be positive")
+        terms = query_terms(query)
+        if not terms:
+            return []
+
+        # The statistics and matches share the same scope and MVCC snapshot.
+        # Inline the corpus CTE so the term lookup can use the JSONB GIN index.
+        access_filter = " AND d.access_mode = 'public'" if only_public else ""
+        return self._connection.execute(
+            f"""WITH corpus AS NOT MATERIALIZED (
+                    SELECT c.id, c.bm25_tf, c.bm25_length
+                    FROM chunks c JOIN documents d ON d.id = c.document_id
+                    WHERE d.knowledge_base_id = %(kb_id)s AND c.bm25_length > 0{access_filter}
+                ), stats AS (
+                    SELECT COUNT(*)::float8 AS n, AVG(bm25_length)::float8 AS avgdl FROM corpus
+                ), matches AS (
+                    SELECT c.id, c.bm25_length AS dl, (c.bm25_tf ->> q.term)::float8 AS tf,
+                           COUNT(*) OVER (PARTITION BY q.term) AS df
+                    FROM unnest(%(terms)s::text[]) AS q(term)
+                    JOIN corpus c ON c.bm25_tf ? q.term
+                ), ranked AS (
+                    SELECT id, SUM(
+                        ln(1 + (n - df + 0.5) / (df + 0.5)) *
+                        (tf * (%(k1)s + 1)) / (tf + %(k1)s * (1 - %(b)s + %(b)s * dl / avgdl))
+                    ) AS score
+                    FROM matches CROSS JOIN stats
+                    GROUP BY id ORDER BY score DESC, id LIMIT %(limit)s
+                )
+                SELECT c.id, c.document_id, c.chunk_index, c.content, r.score,
+                       d.access_mode, d.external_doc_token, d.external_doc_type, d.wiki_node_token,
+                       d.filename, d.source_uri, d.wiki_space_id
+                FROM ranked r JOIN chunks c ON c.id = r.id JOIN documents d ON d.id = c.document_id
+                ORDER BY r.score DESC, c.id""",
+            {"kb_id": knowledge_base_id, "terms": terms, "k1": 1.2, "b": 0.75, "limit": limit},
         ).fetchall()

@@ -442,10 +442,10 @@
           </div>
           <div data-flows="all read" class="arch-node card-emerald">
             <div class="node-head">
-              <span class="node-title">在线向量检索（读链路）</span>
+              <span class="node-title">向量、BM25 与 RRF 混合检索</span>
               <span class="badge">同步实时</span>
             </div>
-            <div class="node-desc">Query 向量化 · 过召回补齐 · 阈值预过滤 · 溯源返回</div>
+            <div class="node-desc">召回与融合 · 阈值过滤 · 文档鉴权 · 可选重排 · Top-K</div>
           </div>
         </div>
       </div>
@@ -463,8 +463,8 @@
             <div class="node-desc">并发消费 · 退避重试 · 滞留兜底</div>
           </div>
           <div data-flows="all write" class="arch-node card-fuchsia">
-            <div class="node-title">切块与向量化引擎</div>
-            <div class="node-desc">标题路径切块 · 批量向量 · 防覆盖落库</div>
+            <div class="node-title">分块与索引构建</div>
+            <div class="node-desc">结构化切块 · 词频统计 · 可选向量化</div>
           </div>
         </div>
       </div>
@@ -475,7 +475,7 @@
         <div class="grid-4">
           <div data-flows="all write read" class="arch-node card-teal">
             <div class="node-title">PostgreSQL</div>
-            <div class="node-desc">知识库 · 权限 · 原文与状态</div>
+            <div class="node-desc">知识库 · 权限 · 原文 · BM25 词频与 GIN 索引</div>
           </div>
           <div data-flows="all write read" class="arch-node card-cyan">
             <div class="node-title">pgvector</div>
@@ -486,8 +486,8 @@
             <div class="node-desc">身份 · 文档内容 · 读权限校验</div>
           </div>
           <div data-flows="all write read" class="arch-node card-orange">
-            <div class="node-title">火山方舟 Embedding</div>
-            <div class="node-desc">豆包纯文本 / 多模态向量</div>
+            <div class="node-title">模型服务</div>
+            <div class="node-desc">豆包 Embedding · 可选 Rerank 服务</div>
           </div>
         </div>
       </div>
@@ -502,8 +502,8 @@
   <script>
     const descriptions = {
       all: "点击右上角按钮可高亮查看「写入异步链路」与「检索实时链路」分别经过的模块。",
-      write: "写链路：API 网关 → 身份与双层 ACL 校验 → 飞书解析落库 PostgreSQL → 投递 Redis/Celery 异步切块 + 豆包向量化 → 原子写入 pgvector。",
-      read: "读链路（无 Redis/Celery）：LangChain Tool → 身份与 KB 读鉴权 → 豆包 Query 向量化 → pgvector 召回与阈值过滤 → 飞书文档 ACL 并发过滤 → 返回 Top-K。"
+      write: "API 网关 → 双层鉴权 → 飞书文档解析入库 → Celery 异步分块与可选向量化 → 校验版本并原子写入分块、词频和向量。",
+      read: "API 网关 → 知识库读鉴权 → 向量、BM25 或双路 RRF 融合 → 得分过滤 → 飞书文档鉴权 → 可选模型重排 → 返回 Top-K。"
     };
 
     const buttons = document.querySelectorAll(".mode-btn");

@@ -37,6 +37,7 @@ class CeleryConfig:
     time_limit: int = DEFAULT_INDEXING_TIME_LIMIT
     rate_limit: str | None = None
     visibility_timeout: int = DEFAULT_BROKER_VISIBILITY_TIMEOUT
+    index_bm25_only: bool = False
 
     def __post_init__(self) -> None:
         broker_url = self.broker_url.strip()
@@ -117,4 +118,5 @@ class CeleryConfig:
             time_limit=time_limit,
             rate_limit=rate_limit,
             visibility_timeout=visibility_timeout,
+            index_bm25_only=_parse_bool_env(os.environ.get("RAGCENTER_INDEX_BM25_ONLY")),
         )

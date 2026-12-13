@@ -51,13 +51,13 @@ def record_indexing_failure(
 
 def index_document(
     storage: Storage,
-    embedding_provider: EmbeddingProvider,
+    embedding_provider: EmbeddingProvider | None,
     *,
     document_id: int,
     target_version: int | None = None,
     chunker: StructureChunker | None = None,
 ) -> IndexingResult:
-    """执行文档切块、向量化与原子落库。
+    """执行文档切块、可选向量化与原子落库。显式传入 None 时仅构建关键词索引。
 
     关键设计：
     1. 仅在短事务内读取原文并推进状态为 indexing，不跨 Embedding 网络请求持有数据库事务；
@@ -118,17 +118,18 @@ def index_document(
     if not chunks:
         raise NonRetryableIndexingError(f"文档未提取到可切分的有效正文内容: document_id={document_id}")
 
-    texts = [item.content for item in chunks]
-    vectors = embedding_provider.embed_texts(texts)
-    if len(vectors) != len(chunks):
-        raise ProviderError(
-            f"Embedding 返回向量数量与分块数量不一致: expected={len(chunks)}, actual={len(vectors)}"
-        )
-
-    chunk_inputs = [
-        ChunkInput(content=item.content, embedding=vector)
-        for item, vector in zip(chunks, vectors, strict=True)
-    ]
+    if embedding_provider is None:
+        chunk_inputs = [ChunkInput(content=item.content) for item in chunks]
+    else:
+        vectors = embedding_provider.embed_texts([item.content for item in chunks])
+        if len(vectors) != len(chunks):
+            raise ProviderError(
+                f"Embedding 返回向量数量与分块数量不一致: expected={len(chunks)}, actual={len(vectors)}"
+            )
+        chunk_inputs = [
+            ChunkInput(content=item.content, embedding=vector)
+            for item, vector in zip(chunks, vectors, strict=True)
+        ]
 
     # 3. 事务内行锁复核版本，原子替换 chunks 并更新 index_status = 'ready'
     with storage.transaction() as repo:
@@ -156,6 +157,7 @@ def index_document(
 
     logger.info(
         "document_indexing_completed",
+        bm25_only=embedding_provider is None,
         document_id=document_id,
         content_version=effective_version,
         chunk_count=len(chunk_inputs),
