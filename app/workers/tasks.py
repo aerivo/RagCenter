@@ -50,14 +50,16 @@ def index_document_task(
     document_id: int,
     target_version: int,
 ) -> dict[str, Any]:
-    """异步执行单篇文档的切块、向量化与分块入库。
+    """异步执行单篇文档的切块、可选向量化与分块入库。
 
     仅传递 document_id 与 target_version，正文与结构块由 Worker 从 PostgreSQL 读取。
     """
     runtime = get_worker_runtime()
     config = CeleryConfig.from_env(optional=False)
 
-    if runtime.embedding_provider is None:
+    # Only an explicit keyword-only deployment may skip embedding. Missing
+    # credentials or provider failures must not silently erase dense vectors.
+    if runtime.embedding_provider is None and not config.index_bm25_only:
         message = "Embedding Provider 未配置，请先在 .env 中设置 DOUBAO_EMBEDDING_API_KEY 与 DOUBAO_EMBEDDING_MODEL"
         record_indexing_failure(
             runtime.storage,
@@ -70,7 +72,7 @@ def index_document_task(
     try:
         result = index_document(
             runtime.storage,
-            runtime.embedding_provider,
+            None if config.index_bm25_only else runtime.embedding_provider,
             document_id=document_id,
             target_version=target_version,
             chunker=runtime.chunker,

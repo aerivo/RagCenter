@@ -38,6 +38,7 @@ from .knowledge_base import (
 from .retrieval import (
     DEFAULT_TOP_K,
     MAX_TOP_K,
+    RetrievalMode,
     RetrievalResult,
     RetrievedChunk,
     retrieve_chunks,
@@ -61,6 +62,7 @@ __all__ = [
     "MAX_DOCUMENT_LIST_LIMIT",
     "MAX_TOP_K",
     "NonRetryableIndexingError",
+    "RetrievalMode",
     "RetrievalResult",
     "RetrievedChunk",
     "create_knowledge_base",

@@ -12,4 +12,7 @@ __pycache__/
 .venv/
 /logs/
 .DS_Store
-tests/
+/tests/*
+!/tests/test_bm25.py
+!/tests/test_hybrid.py
+!/tests/test_rerank_provider.py

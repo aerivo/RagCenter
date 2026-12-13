@@ -1,0 +1,43 @@
+{
+  "E01": {
+    "query": "观看时长增加带来广告曝光增长，哪些广告策略值得迁移？",
+    "extra_positives": {},
+    "judgments": {
+      "a": {
+        "strategy_id": "S01",
+        "grade": 3,
+        "excerpt": "对深度观看用户动态调整广告间隔，复验显示有效曝光增加。"
+      },
+      "a2": {
+        "strategy_id": "S01",
+        "grade": 3,
+        "excerpt": "同一实验的复盘也支持按观看深度调整广告间隔。"
+      },
+      "b": {
+        "strategy_id": "S02",
+        "grade": 2,
+        "excerpt": "根据会话进度选择下一次广告插入时机，缺少长期留存结论。"
+      },
+      "c": {
+        "strategy_id": "S03",
+        "grade": 3,
+        "excerpt": "长会话分段控制曝光上限，复验确认有效曝光增加。"
+      },
+      "d": {
+        "strategy_id": "",
+        "grade": 1,
+        "excerpt": "内容推荐算法提升了观看时长。"
+      },
+      "e": {
+        "strategy_id": "",
+        "grade": 0,
+        "excerpt": "登录页样式调整。"
+      },
+      "f": {
+        "strategy_id": "",
+        "grade": 0,
+        "excerpt": "调整支付异常提示。"
+      }
+    }
+  }
+}

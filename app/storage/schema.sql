@@ -79,5 +79,11 @@ CREATE TABLE IF NOT EXISTS chunks (
     chunk_index INTEGER NOT NULL CHECK (chunk_index >= 0),
     content TEXT NOT NULL CHECK (length(content) > 0),
     embedding vector({dimensions}) CHECK (vector_norm(embedding) > 0),
+    bm25_tf JSONB NOT NULL,
+    bm25_length INTEGER NOT NULL,
     UNIQUE (document_id, chunk_index)
 );
+
+-- 旧表先添加可空列，Storage.initialize 在同一事务中回填后再加非空约束。
+ALTER TABLE chunks ADD COLUMN IF NOT EXISTS bm25_tf JSONB;
+ALTER TABLE chunks ADD COLUMN IF NOT EXISTS bm25_length INTEGER;
